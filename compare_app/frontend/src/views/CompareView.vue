@@ -46,7 +46,7 @@ const compare = async () => {
 </script>
 
 <template>
-  <div class="card">
+  <div class="compare-container">
     <h2 class="section-title">上传和比较文件</h2>
     <div class="upload-boxes">
       <el-card class="upload-card" shadow="hover">
@@ -86,7 +86,7 @@ const compare = async () => {
       <el-input v-model="column1" placeholder="班级名单列名 (如 B)" class="input"></el-input>
       <el-input v-model="column2" placeholder="比较名单列名 (如 E)" class="input"></el-input>
     </div>
-    <el-button type="primary" @click="compare">比较</el-button>
+    <el-button type="primary" @click="compare" class="compare-button">比较</el-button>
     <div v-if="result" class="result">
       <h3>缺失名单 <span style="font-size:14px;color:#888;">(count: {{ result.missing.length }})</span></h3>
       <el-table :data="result.missing" style="width: 100%">
@@ -97,39 +97,84 @@ const compare = async () => {
 </template>
 
 <style scoped>
+.compare-container {
+  max-width: 1200px;
+  margin: 0 auto;
+}
+
+.section-title {
+  margin-bottom: 1.5rem;
+  font-size: 1.5rem;
+  font-weight: 600;
+  color: var(--primary-color);
+}
+
 .upload-boxes {
   display: flex;
   gap: 2rem;
   margin-bottom: 1.5rem;
 }
+
+@media (max-width: 768px) {
+  .upload-boxes {
+    flex-direction: column;
+    gap: 1rem;
+  }
+}
+
 .upload-card {
   flex: 1;
   min-width: 220px;
 }
+
 .upload-title {
   font-weight: bold;
   margin-bottom: 0.5rem;
+  color: var(--text-color);
 }
+
 .upload {
   margin-bottom: 1rem;
 }
+
 .inputs {
   display: flex;
   gap: 1rem;
-  margin-bottom: 1rem;
+  margin-bottom: 1.5rem;
 }
+
+@media (max-width: 768px) {
+  .inputs {
+    flex-direction: column;
+  }
+}
+
 .input {
   width: 200px;
 }
+
+@media (max-width: 768px) {
+  .input {
+    width: 100%;
+  }
+}
+
+.compare-button {
+  margin-bottom: 2rem;
+  padding: 12px 24px;
+  font-size: 1rem;
+}
+
 .result {
   margin-top: 2rem;
-}
-.section-title {
-  margin-bottom: 1rem;
-}
-.card {
-  background-color: white;
+  background: white;
   padding: 1.5rem;
-  border-radius: 4px;
+  border-radius: 8px;
+  box-shadow: 0 2px 12px 0 rgba(0, 0, 0, 0.1);
+}
+
+.result h3 {
+  margin-bottom: 1rem;
+  color: var(--text-color);
 }
 </style>

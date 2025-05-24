@@ -16,10 +16,14 @@ const handleSelect = (key: string) => {
 <template>
   <ElConfigProvider>
     <div class="app-container">
+      <!-- 固定标题栏 -->
       <header class="app-header">
         <h1>Excel文件比较工具</h1>
       </header>
+      
+      <!-- 主要内容区域 -->
       <div class="app-content">
+        <!-- 固定侧边栏 -->
         <ElAside width="200px" class="sidebar">
           <ElMenu
             :default-active="activeIndex"
@@ -34,13 +38,14 @@ const handleSelect = (key: string) => {
             </ElMenuItem>
           </ElMenu>
         </ElAside>
+        
+        <!-- 可滚动的主内容区域 -->
         <main class="app-main">
-          <RouterView />
+          <div class="main-content">
+            <RouterView />
+          </div>
         </main>
       </div>
-      <footer class="app-footer">
-        <p>&copy; 2025 Excel文件比较工具</p>
-      </footer>
     </div>
   </ElConfigProvider>
 </template>
@@ -57,6 +62,8 @@ const handleSelect = (key: string) => {
   --background-color: #f5f7fa;
   --text-color: #303133;
   --border-color: #dcdfe6;
+  --header-height: 60px;
+  --sidebar-width: 200px;
 }
 
 * {
@@ -68,6 +75,7 @@ const handleSelect = (key: string) => {
 html, body {
   height: 100%;
   width: 100%;
+  overflow: hidden; /* 防止整体页面滚动 */
 }
 
 body {
@@ -80,39 +88,123 @@ body {
 
 .app-container {
   display: flex;
-  width: 100%;
   flex-direction: column;
-  min-height: 100vh;
+  height: 100vh;
+  width: 100vw;
+  position: fixed;
+  top: 0;
+  left: 0;
 }
 
+/* 固定标题栏 */
+.app-header {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--header-height);
+  background-color: var(--primary-color);
+  color: white;
+  padding: 0 1rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+  z-index: 1000;
+}
+
+.app-header h1 {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 600;
+}
+
+/* 主内容区域 */
 .app-content {
   display: flex;
   flex: 1;
+  margin-top: var(--header-height);
+  height: calc(100vh - var(--header-height));
 }
 
+/* 固定侧边栏 */
 .sidebar {
+  position: fixed;
+  left: 0;
+  top: var(--header-height);
+  bottom: 0;
+  width: var(--sidebar-width);
   background-color: white;
   border-right: 1px solid var(--border-color);
+  box-shadow: 2px 0 8px rgba(0, 0, 0, 0.1);
+  z-index: 999;
+  overflow-y: auto;
 }
 
-.app-header {
-  background-color: var(--primary-color);
-  color: white;
-  padding: 1rem;
-  text-align: center;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+.el-menu-vertical {
+  border-right: none;
+  height: 100%;
 }
 
+/* 可滚动的主内容区域 */
 .app-main {
   flex: 1;
-  padding: 2rem;
-  width: 100%;
+  margin-left: var(--sidebar-width);
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  background-color: var(--background-color);
 }
 
-.app-footer {
-  background-color: #f8f9fa;
-  padding: 1rem;
-  text-align: center;
-  border-top: 1px solid var(--border-color);
+.main-content {
+  padding: 2rem;
+  min-height: 100%;
+}
+
+/* 响应式设计 */
+@media (max-width: 768px) {
+  :root {
+    --sidebar-width: 180px;
+  }
+  
+  .app-header h1 {
+    font-size: 1.25rem;
+  }
+  
+  .main-content {
+    padding: 1rem;
+  }
+}
+
+/* 滚动条样式 */
+.app-main::-webkit-scrollbar {
+  width: 8px;
+}
+
+.app-main::-webkit-scrollbar-track {
+  background: #f1f1f1;
+  border-radius: 4px;
+}
+
+.app-main::-webkit-scrollbar-thumb {
+  background: #c1c1c1;
+  border-radius: 4px;
+}
+
+.app-main::-webkit-scrollbar-thumb:hover {
+  background: #a8a8a8;
+}
+
+.sidebar::-webkit-scrollbar {
+  width: 6px;
+}
+
+.sidebar::-webkit-scrollbar-track {
+  background: #f1f1f1;
+}
+
+.sidebar::-webkit-scrollbar-thumb {
+  background: #c1c1c1;
+  border-radius: 3px;
 }
 </style>

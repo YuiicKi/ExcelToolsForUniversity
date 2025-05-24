@@ -139,7 +139,7 @@ const fillTemplate = async () => {
 </script>
 
 <template>
-  <div class="card">
+  <div class="template-fill-container">
     <h2 class="section-title">模板填充</h2>
     <p class="description">上传统计表和模板表，系统将自动填充数据并生成新的去向表</p>
     
@@ -252,15 +252,14 @@ const fillTemplate = async () => {
 </template>
 
 <style scoped>
-.card {
-  background-color: white;
-  padding: 1.5rem;
-  border-radius: 4px;
-  box-shadow: 0 2px 12px 0 rgba(0, 0, 0, 0.1);
+.template-fill-container {
+  max-width: 1200px;
+  margin: 0 auto;
 }
 
 .section-title {
   margin-bottom: 0.5rem;
+  font-size: 1.5rem;
   font-weight: 600;
   color: var(--primary-color);
 }
@@ -268,12 +267,21 @@ const fillTemplate = async () => {
 .description {
   color: #606266;
   margin-bottom: 1.5rem;
+  font-size: 1rem;
+  line-height: 1.5;
 }
 
 .upload-boxes {
   display: flex;
   gap: 2rem;
   margin-bottom: 1.5rem;
+}
+
+@media (max-width: 768px) {
+  .upload-boxes {
+    flex-direction: column;
+    gap: 1rem;
+  }
 }
 
 .upload-card {
@@ -291,17 +299,20 @@ const fillTemplate = async () => {
 
 .info-card {
   margin-top: 1rem;
+  max-width: 500px;
 }
 
 .upload-title {
   font-weight: bold;
   margin-bottom: 0.5rem;
+  color: var(--text-color);
 }
 
 .upload-subtitle {
   font-size: 0.8rem;
   color: #909399;
   margin-bottom: 0.5rem;
+  line-height: 1.4;
 }
 
 .upload {
@@ -312,24 +323,43 @@ const fillTemplate = async () => {
   display: flex;
   align-items: center;
   margin-bottom: 1.5rem;
+  gap: 1rem;
+}
+
+@media (max-width: 768px) {
+  .filename-section {
+    flex-direction: column;
+    align-items: stretch;
+  }
 }
 
 .filename-label {
-  margin-right: 1rem;
   white-space: nowrap;
+  font-weight: 500;
+  color: var(--text-color);
 }
 
 .filename-input {
   flex: 1;
+  max-width: 400px;
+}
+
+@media (max-width: 768px) {
+  .filename-input {
+    max-width: 100%;
+  }
 }
 
 .submit-button {
   margin-top: 1rem;
+  padding: 12px 24px;
+  font-size: 1rem;
 }
 
 .dialog-description {
   margin-bottom: 1rem;
   color: #606266;
+  line-height: 1.5;
 }
 
 .dialog-footer {
