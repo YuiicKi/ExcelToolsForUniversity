@@ -144,43 +144,61 @@ const fillTemplate = async () => {
     <p class="description">上传统计表和模板表，系统将自动填充数据并生成新的去向表</p>
     
     <div class="upload-boxes">
-      <el-card class="upload-card" shadow="hover">
-        <div class="upload-title">上传统计表</div>
-        <div class="upload-subtitle">例如：23级人工智能班五一假期离校去向统计表（收集结果）.xlsx</div>
-        <el-upload
-          class="upload"
-          drag
-          action=""
-          :auto-upload="false"
-          :file-list="statsFile"
-          :on-change="handleStatsChange"
-          :on-remove="handleStatsRemove"
-          :limit="1"
-          accept=".xlsx,.xls"
-        >
-          <i class="el-icon-upload"></i>
-          <div class="el-upload__text">拖拽或点击上传</div>
-        </el-upload>
-      </el-card>
+      <div class="upload-card">
+        <div class="card-image">
+          <el-upload
+            class="upload"
+            drag
+            action=""
+            :auto-upload="false"
+            :file-list="statsFile"
+            :on-change="handleStatsChange"
+            :on-remove="handleStatsRemove"
+            :limit="1"
+            accept=".xlsx,.xls"
+          >
+            <i class="el-icon-upload"></i>
+            <div class="el-upload__text">拖拽或点击上传</div>
+          </el-upload>
+        </div>
+        <div class="card-content">
+          <h3>统计表 <span class="price">Excel文件</span></h3>
+          <div class="rating-section">
+            <div class="rating-text">
+              <p>支持 .xlsx .xls</p>
+            </div>
+          </div>
+        </div>
+        <div class="file-indicator">统</div>
+      </div>
       
-      <el-card class="upload-card" shadow="hover">
-        <div class="upload-title">上传模板表</div>
-        <div class="upload-subtitle">例如：副本xx班xx假期离返校去向表.xlsx</div>
-        <el-upload
-          class="upload"
-          drag
-          action=""
-          :auto-upload="false"
-          :file-list="templateFile"
-          :on-change="handleTemplateChange"
-          :on-remove="handleTemplateRemove"
-          :limit="1"
-          accept=".xlsx,.xls"
-        >
-          <i class="el-icon-upload"></i>
-          <div class="el-upload__text">拖拽或点击上传</div>
-        </el-upload>
-      </el-card>
+      <div class="upload-card">
+        <div class="card-image">
+          <el-upload
+            class="upload"
+            drag
+            action=""
+            :auto-upload="false"
+            :file-list="templateFile"
+            :on-change="handleTemplateChange"
+            :on-remove="handleTemplateRemove"
+            :limit="1"
+            accept=".xlsx,.xls"
+          >
+            <i class="el-icon-upload"></i>
+            <div class="el-upload__text">拖拽或点击上传</div>
+          </el-upload>
+        </div>
+        <div class="card-content">
+          <h3>模板表 <span class="price">Excel文件</span></h3>
+          <div class="rating-section">
+            <div class="rating-text">
+              <p>支持 .xlsx .xls</p>
+            </div>
+          </div>
+        </div>
+        <div class="file-indicator">模</div>
+      </div>
     </div>
     
     <div class="info-file-section">
@@ -188,24 +206,33 @@ const fillTemplate = async () => {
         <el-switch v-model="useInfoFile" active-text="使用信息表" />
       </div>
       
-      <el-card v-if="useInfoFile" class="upload-card info-card" shadow="hover">
-        <div class="upload-title">上传信息表</div>
-        <div class="upload-subtitle">信息表（包含学生信息等）</div>
-        <el-upload
-          class="upload"
-          drag
-          action=""
-          :auto-upload="false"
-          :file-list="infoFile"
-          :on-change="handleInfoChange"
-          :on-remove="handleInfoRemove"
-          :limit="1"
-          accept=".xlsx,.xls"
-        >
-          <i class="el-icon-upload"></i>
-          <div class="el-upload__text">拖拽或点击上传</div>
-        </el-upload>
-      </el-card>
+      <div v-if="useInfoFile" class="upload-card info-card">
+        <div class="card-image">
+          <el-upload
+            class="upload"
+            drag
+            action=""
+            :auto-upload="false"
+            :file-list="infoFile"
+            :on-change="handleInfoChange"
+            :on-remove="handleInfoRemove"
+            :limit="1"
+            accept=".xlsx,.xls"
+          >
+            <i class="el-icon-upload"></i>
+            <div class="el-upload__text">拖拽或点击上传</div>
+          </el-upload>
+        </div>
+        <div class="card-content">
+          <h3>信息表 <span class="price">Excel文件</span></h3>
+          <div class="rating-section">
+            <div class="rating-text">
+              <p>包含学生信息等</p>
+            </div>
+          </div>
+        </div>
+        <div class="file-indicator">信</div>
+      </div>
     </div>
     
     <div class="filename-section" v-if="generatedFileName">
@@ -261,7 +288,7 @@ const fillTemplate = async () => {
   margin-bottom: 0.5rem;
   font-size: 1.5rem;
   font-weight: 600;
-  color: var(--primary-color);
+  color: var(--text-color);
 }
 
 .description {
@@ -275,6 +302,7 @@ const fillTemplate = async () => {
   display: flex;
   gap: 2rem;
   margin-bottom: 1.5rem;
+  flex-wrap: wrap;
 }
 
 @media (max-width: 768px) {
@@ -284,9 +312,117 @@ const fillTemplate = async () => {
   }
 }
 
+/* 模仿商品卡片的样式 */
 .upload-card {
+  background-color: rgb(251, 251, 255);
+  border-radius: 10px;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+  overflow: hidden;
+  cursor: pointer;
+  width: 240px;
+  transition: all .3s ease;
+  position: relative;
   flex: 1;
-  min-width: 220px;
+  min-width: 240px;
+  max-width: 300px;
+}
+
+.upload-card:hover {
+  transform: scale(1.03);
+  box-shadow: 0 0 40px 0 rgb(158, 158, 158);
+}
+
+.card-image {
+  border-radius: 10px;
+  width: 100%;
+  height: 240px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+}
+
+.card-content {
+  padding: 10px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+}
+
+.card-content h3 {
+  font-size: 16px;
+  margin: 10px 0;
+}
+
+.card-content p {
+  font-size: 14px;
+  color: #666;
+}
+
+.price {
+  color: rgb(83,131,236);
+}
+
+.rating-section {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+
+.rating-text {
+  display: flex;
+  align-items: center;
+}
+
+.file-indicator {
+  position: absolute;
+  bottom: 10px;
+  right: 10px;
+  color: rgb(83,131,236);
+  font-size: 22px;
+  font-weight: bold;
+  transition: all .3s ease;
+  display: inline-block;
+  width: 30px;
+  height: 30px;
+  text-align: center;
+  line-height: 30px;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+
+.file-indicator:hover {
+  transform: scale(1.3);
+  color: rgb(54, 112, 236);
+  background-color: rgb(220, 220, 220);
+  border-radius: 100%;
+}
+
+.upload {
+  width: 100%;
+  height: 100%;
+}
+
+.upload :deep(.el-upload) {
+  width: 100%;
+  height: 100%;
+}
+
+.upload :deep(.el-upload-dragger) {
+  width: 100%;
+  height: 100%;
+  border: 2px dashed #d9d9d9;
+  border-radius: 6px;
+  cursor: pointer;
+  position: relative;
+  overflow: hidden;
+  transition: all .3s ease;
+}
+
+.upload :deep(.el-upload-dragger:hover) {
+  border-color: var(--primary-color);
 }
 
 .info-file-section {
@@ -299,24 +435,7 @@ const fillTemplate = async () => {
 
 .info-card {
   margin-top: 1rem;
-  max-width: 500px;
-}
-
-.upload-title {
-  font-weight: bold;
-  margin-bottom: 0.5rem;
-  color: var(--text-color);
-}
-
-.upload-subtitle {
-  font-size: 0.8rem;
-  color: #909399;
-  margin-bottom: 0.5rem;
-  line-height: 1.4;
-}
-
-.upload {
-  margin-bottom: 1rem;
+  max-width: 300px;
 }
 
 .filename-section {
@@ -344,6 +463,21 @@ const fillTemplate = async () => {
   max-width: 400px;
 }
 
+.filename-input :deep(.el-input__wrapper) {
+  border-radius: 20px !important;
+  border: 2px solid #e4e7ed !important;
+  transition: all 0.3s ease;
+}
+
+.filename-input :deep(.el-input__wrapper:hover) {
+  border-color: rgb(83,131,236) !important;
+}
+
+.filename-input :deep(.el-input__wrapper.is-focus) {
+  border-color: rgb(54, 112, 236) !important;
+  box-shadow: 0 0 0 2px rgba(54, 112, 236, 0.2) !important;
+}
+
 @media (max-width: 768px) {
   .filename-input {
     max-width: 100%;
@@ -354,6 +488,25 @@ const fillTemplate = async () => {
   margin-top: 1rem;
   padding: 12px 24px;
   font-size: 1rem;
+  border-radius: 20px;
+  background: transparent !important;
+  border: 0px !important;
+  color: rgb(0, 0, 0) !important;
+  transition: all 0.3s ease;
+  position: relative;
+  overflow: hidden;
+}
+
+.submit-button:hover {
+  transform: scale(1.05);
+  background: rgb(54, 112, 236) !important;
+  color: white !important;
+  border-color: rgb(54, 112, 236) !important;
+  box-shadow: 0 4px 12px rgba(54, 112, 236, 0.3);
+}
+
+.submit-button:active {
+  transform: scale(0.98);
 }
 
 .dialog-description {
