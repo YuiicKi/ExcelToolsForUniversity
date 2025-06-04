@@ -35,6 +35,9 @@ const handleSelect = (key: string) => {
             <li :class="{ active: activeIndex === 'template-fill' }" @click="handleSelect('template-fill')">
               <span>模板填充</span>
             </li>
+            <li :class="{ active: activeIndex === 'mix' }" @click="handleSelect('mix')">
+              <span>综测计算</span>
+            </li>
           </ul>
         </div>
         

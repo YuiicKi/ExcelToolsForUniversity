@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import CompareView from '../views/CompareView.vue'
 import TemplateFillView from '../views/TemplateFillView.vue'
+import MixView from '../views/MixView.vue'
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -14,6 +15,11 @@ const router = createRouter({
       path: '/template-fill',
       name: 'template-fill',
       component: TemplateFillView,
+    },
+    {
+      path: '/mix',
+      name: 'mix',
+      component: MixView,
     },
     {
       path: '/about',
