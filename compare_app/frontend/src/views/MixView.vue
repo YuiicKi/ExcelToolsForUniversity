@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import axios from 'axios'
-import { ElUpload, ElSelect, ElOption, ElButton, ElTable, ElTableColumn, ElCard, ElDivider, ElMessage, ElPopover, ElCheckbox } from 'element-plus'
+import { ElUpload, ElSelect, ElOption, ElButton, ElTable, ElTableColumn, ElCard, ElDivider, ElMessage, ElPopover, ElCheckbox, ElInput } from 'element-plus'
 
 const templateFile = ref<any[]>([])
 const scoreFile = ref<any[]>([])
+const fitnessFile = ref<any[]>([])  // 新增：体测成绩表
 const availableCourses = ref<string[]>([])
 const courseDetails = ref<any[]>([])  // 存储课程详细信息（包含学分）
 const selectedCourses = ref<string[]>([])
+const customFilename = ref<string>('')  // 新增：自定义文件名
 
 const handleTemplateChange = (file: any, fileListArg: any[]) => {
   templateFile.value = fileListArg
@@ -28,6 +30,15 @@ const handleScoreRemove = (file: any, fileListArg: any[]) => {
   scoreFile.value = fileListArg
   availableCourses.value = []
   selectedCourses.value = []
+}
+
+// 新增：处理体测成绩表的上传
+const handleFitnessChange = (file: any, fileListArg: any[]) => {
+  fitnessFile.value = fileListArg
+}
+
+const handleFitnessRemove = (file: any, fileListArg: any[]) => {
+  fitnessFile.value = fileListArg
 }
 
 // 预览课程列表
@@ -91,6 +102,16 @@ const fillCourses = async () => {
   formData.append('score_file', scoreFile.value[0].raw)
   formData.append('selected_courses', JSON.stringify(selectedCourses.value))
   
+  // 如果有自定义文件名，也一起发送
+  if (customFilename.value.trim()) {
+    formData.append('custom_filename', customFilename.value.trim())
+  }
+  
+  // 如果有体测成绩表，也一起上传
+  if (fitnessFile.value.length > 0) {
+    formData.append('fitness_file', fitnessFile.value[0].raw)
+  }
+  
   try {
     const response = await axios.post('http://127.0.0.1:8000/api/comparison-results/fill_template_courses/', formData, {
       headers: { 'Content-Type': 'multipart/form-data' }
@@ -104,11 +125,28 @@ const fillCourses = async () => {
       link.download = response.data.filename || '填充后的模板.xlsx'
       link.click()
       
-      const insertInfo = response.data.insert_count > 0 
-        ? `，插入了${response.data.insert_count}列` 
-        : ''
+      // 构建成功消息
+      let successMessage = `成功填充了 ${response.data.course_count} 门课程`
       
-      ElMessage.success(`成功填充了 ${response.data.course_count} 门课程${insertInfo}！专业理论平均分列现在位于第${response.data.theory_avg_col_index}列`)
+      if (response.data.filled_scores_count > 0) {
+        successMessage += `，填充了 ${response.data.filled_scores_count} 个成绩数据`
+      }
+      
+      if (response.data.sports_filled_count > 0) {
+        successMessage += `，填充了 ${response.data.sports_filled_count} 个体育成绩`
+      }
+      
+      if (response.data.fitness_filled_count > 0) {
+        successMessage += `，填充了 ${response.data.fitness_filled_count} 个体测成绩`
+      }
+      
+      if (response.data.failed_students_count > 0) {
+        successMessage += `，标红了 ${response.data.failed_students_count} 个不及格学生`
+      }
+      
+      successMessage += '！'
+      
+      ElMessage.success(successMessage)
     } else {
       ElMessage.success('课程填充完成！')
     }
@@ -248,7 +286,48 @@ const getCourseCredit = (courseName: string) => {
               </div>
             </div>
           </div>
+          
+          <div class="upload-card">
+            <div class="card-image">
+              <el-upload
+                class="upload"
+                drag
+                action=""
+                :auto-upload="false"
+                :file-list="fitnessFile"
+                :on-change="handleFitnessChange"
+                :on-remove="handleFitnessRemove"
+                :limit="1"
+                accept=".xlsx,.xls"
+              >
+                <i class="el-icon-upload"></i>
+                <div class="el-upload__text">拖拽或点击上传</div>
+              </el-upload>
+            </div>
+            <div class="card-content">
+              <h3>请上传体测成绩表 <span class="price">Excel文件</span></h3>
+              <div class="rating-section">
+                <div class="rating-text">
+                  <p>支持 .xlsx .xls（可选）</p>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
+        
+        <div class="filename-input">
+          <label for="custom-filename">自定义文件名：</label>
+          <div class="filename-wrapper">
+            <el-input 
+              v-model="customFilename" 
+              placeholder="请输入文件名（可选，不含扩展名）"
+              class="filename-field"
+              clearable
+            />
+            <span class="filename-hint">.xlsx</span>
+          </div>
+        </div>
+        
         <el-button type="primary" @click="fillCourses" class="fill-button" :disabled="selectedCourses.length === 0">
           填充课程到模板 ({{ selectedCourses.length }})
         </el-button>
@@ -309,9 +388,10 @@ const getCourseCredit = (courseName: string) => {
 
 .upload-boxes {
   display: flex;
-  gap: 2rem;
+  gap: 1.5rem;
   margin-bottom: 1.5rem;
   flex-wrap: wrap;
+  justify-content: center;
 }
 
 @media (max-width: 768px) {
@@ -325,6 +405,12 @@ const getCourseCredit = (courseName: string) => {
   }
 }
 
+@media (max-width: 1200px) {
+  .upload-boxes {
+    justify-content: center;
+  }
+}
+
 /* 模仿商品卡片的样式 */
 .upload-card {
   background-color: rgb(251, 251, 255);
@@ -335,9 +421,9 @@ const getCourseCredit = (courseName: string) => {
   width: 240px;
   transition: all .3s ease;
   position: relative;
-  flex: 1;
-  min-width: 240px;
-  max-width: 300px;
+  flex: 0 1 auto;
+  min-width: 220px;
+  max-width: 280px;
 }
 
 .upload-card:hover {
@@ -468,6 +554,43 @@ const getCourseCredit = (courseName: string) => {
 .fill-button:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+/* 文件名输入框样式 */
+.filename-input {
+  margin-bottom: 1.5rem;
+  padding: 15px;
+  background: #f8f9fa;
+  border-radius: 8px;
+  border: 1px solid #e9ecef;
+}
+
+.filename-input label {
+  display: block;
+  margin-bottom: 8px;
+  font-weight: 500;
+  color: #333;
+  font-size: 14px;
+}
+
+.filename-wrapper {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.filename-field {
+  flex: 1;
+}
+
+.filename-hint {
+  font-size: 14px;
+  color: #666;
+  font-weight: 500;
+  background: #e9ecef;
+  padding: 8px 12px;
+  border-radius: 4px;
+  border: 1px solid #ced4da;
 }
 
 /* 课程选择区域 */
