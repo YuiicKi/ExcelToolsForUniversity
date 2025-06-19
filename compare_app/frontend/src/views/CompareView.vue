@@ -47,6 +47,7 @@ const handleCompareRemove = (file: any, fileListArg: any[]) => {
 const parseFileHeaders = async (file: File, type: 'class' | 'compare') => {
   const formData = new FormData()
   formData.append('file', file)
+  formData.append('file_type', type)  // 添加文件类型参数
   
   try {
     const response = await axios.post('http://127.0.0.1:8000/api/comparison-results/get_file_headers/', formData, {
@@ -73,8 +74,12 @@ const parseFileHeaders = async (file: File, type: 'class' | 'compare') => {
     const defaultColumns = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P']
     if (type === 'class') {
       classFileColumns.value = defaultColumns
+      // 班级名单默认选择第二列（B列）
+      column1.value = defaultColumns[1]
     } else {
       compareFileColumns.value = defaultColumns
+      // 比较名单默认选择第一列（A列）
+      column2.value = defaultColumns[0]
     }
   }
 }

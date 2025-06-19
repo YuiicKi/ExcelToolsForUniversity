@@ -11,6 +11,7 @@ import subprocess
 import time
 import signal
 import threading
+import socket
 from pathlib import Path
 
 class ServiceManager:
@@ -22,6 +23,56 @@ class ServiceManager:
         
         self.backend_process = None
         self.frontend_process = None
+        self.backend_port = 8000
+        self.frontend_port = 5173
+        
+    def check_port_available(self, port):
+        """检查端口是否可用"""
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(1)
+            result = sock.connect_ex(('127.0.0.1', port))
+            sock.close()
+            return result != 0
+        except:
+            return True
+    
+    def find_available_port(self, start_port, max_attempts=10):
+        """寻找可用端口"""
+        for i in range(max_attempts):
+            port = start_port + i
+            if self.check_port_available(port):
+                return port
+        return None
+    
+    def kill_process_on_port(self, port):
+        """杀死占用指定端口的进程"""
+        try:
+            if sys.platform == "win32":
+                # Windows系统
+                result = subprocess.run(['netstat', '-ano'], capture_output=True, text=True)
+                lines = result.stdout.split('\n')
+                for line in lines:
+                    if f':{port}' in line and 'LISTENING' in line:
+                        parts = line.split()
+                        if len(parts) >= 5:
+                            pid = parts[-1]
+                            subprocess.run(['taskkill', '/F', '/PID', pid], capture_output=True)
+                            print(f"✅ 已停止占用端口{port}的进程 (PID: {pid})")
+                            return True
+            else:
+                # macOS/Linux系统
+                result = subprocess.run(['lsof', '-ti', f':{port}'], capture_output=True, text=True)
+                if result.stdout.strip():
+                    pids = result.stdout.strip().split('\n')
+                    for pid in pids:
+                        if pid:
+                            subprocess.run(['kill', '-9', pid], capture_output=True)
+                            print(f"✅ 已停止占用端口{port}的进程 (PID: {pid})")
+                    return True
+        except Exception as e:
+            print(f"⚠️  无法停止占用端口{port}的进程: {e}")
+        return False
         
     def check_requirements(self):
         """检查必要的文件和目录是否存在"""
@@ -55,6 +106,32 @@ class ServiceManager:
         """启动Django后端服务"""
         print("🚀 启动Django后端服务...")
         
+        # 检查后端端口是否被占用
+        if not self.check_port_available(self.backend_port):
+            print(f"⚠️  端口 {self.backend_port} 已被占用")
+            choice = input("是否要停止占用该端口的进程？(y/n): ").lower()
+            if choice == 'y':
+                if self.kill_process_on_port(self.backend_port):
+                    time.sleep(2)  # 等待进程完全停止
+                else:
+                    # 如果无法停止，寻找其他可用端口
+                    new_port = self.find_available_port(self.backend_port + 1)
+                    if new_port:
+                        self.backend_port = new_port
+                        print(f"🔄 使用端口 {self.backend_port}")
+                    else:
+                        print("❌ 无法找到可用端口")
+                        return False
+            else:
+                # 寻找其他可用端口
+                new_port = self.find_available_port(self.backend_port + 1)
+                if new_port:
+                    self.backend_port = new_port
+                    print(f"🔄 使用端口 {self.backend_port}")
+                else:
+                    print("❌ 无法找到可用端口")
+                    return False
+        
         try:
             # 构建激活虚拟环境的命令
             if sys.platform == "win32":
@@ -64,23 +141,40 @@ class ServiceManager:
                 activate_cmd = f"source {self.venv_path}/bin/activate"
                 python_cmd = str(self.venv_path / "bin" / "python")
             
-            # 切换到后端目录并启动Django
-            cmd = f"cd {self.backend_dir} && {activate_cmd} && {python_cmd} manage.py runserver"
+            # 切换到后端目录并启动Django，使用指定端口
+            cmd = f"cd {self.backend_dir} && {activate_cmd} && {python_cmd} manage.py runserver {self.backend_port}"
             
             if sys.platform == "win32":
                 self.backend_process = subprocess.Popen(
                     cmd,
                     shell=True,
-                    creationflags=subprocess.CREATE_NEW_PROCESS_GROUP
+                    creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE
                 )
             else:
                 self.backend_process = subprocess.Popen(
                     cmd,
                     shell=True,
-                    preexec_fn=os.setsid
+                    preexec_fn=os.setsid,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE
                 )
             
-            print("✅ Django后端服务启动中... (http://127.0.0.1:8000)")
+            print(f"✅ Django后端服务启动中... (http://127.0.0.1:{self.backend_port})")
+            
+            # 等待一段时间检查进程是否成功启动
+            time.sleep(3)
+            if self.backend_process.poll() is not None:
+                # 进程已退出，获取错误信息
+                stdout, stderr = self.backend_process.communicate()
+                print(f"❌ Django后端启动失败:")
+                if stderr:
+                    print(f"错误信息: {stderr.decode()}")
+                if stdout:
+                    print(f"输出信息: {stdout.decode()}")
+                return False
+            
             return True
             
         except Exception as e:
@@ -91,9 +185,20 @@ class ServiceManager:
         """启动Vue前端服务"""
         print("🚀 启动Vue前端服务...")
         
+        # 检查前端端口是否被占用
+        if not self.check_port_available(self.frontend_port):
+            print(f"⚠️  端口 {self.frontend_port} 已被占用")
+            new_port = self.find_available_port(self.frontend_port + 1)
+            if new_port:
+                self.frontend_port = new_port
+                print(f"🔄 使用端口 {self.frontend_port}")
+            else:
+                print("❌ 无法找到可用端口")
+                return False
+        
         try:
             # 切换到前端目录并启动Vue开发服务器
-            cmd = f"cd {self.frontend_dir} && npm run dev"
+            cmd = f"cd {self.frontend_dir} && npm run dev -- --port {self.frontend_port}"
             
             if sys.platform == "win32":
                 self.frontend_process = subprocess.Popen(
@@ -108,7 +213,7 @@ class ServiceManager:
                     preexec_fn=os.setsid
                 )
             
-            print("✅ Vue前端服务启动中... (http://localhost:5173)")
+            print(f"✅ Vue前端服务启动中... (http://localhost:{self.frontend_port})")
             return True
             
         except Exception as e:
@@ -123,7 +228,7 @@ class ServiceManager:
         # 检查后端服务
         try:
             import requests
-            response = requests.get("http://127.0.0.1:8000", timeout=5)
+            response = requests.get(f"http://127.0.0.1:{self.backend_port}", timeout=5)
             print("✅ Django后端服务已就绪")
         except:
             print("⚠️  Django后端服务可能还在启动中...")
@@ -131,7 +236,7 @@ class ServiceManager:
         # 检查前端服务
         try:
             import requests
-            response = requests.get("http://localhost:5173", timeout=5)
+            response = requests.get(f"http://localhost:{self.frontend_port}", timeout=5)
             print("✅ Vue前端服务已就绪")
         except:
             print("⚠️  Vue前端服务可能还在启动中...")
@@ -181,6 +286,7 @@ class ServiceManager:
         try:
             # 启动后端
             if not self.start_backend():
+                print("❌ 后端启动失败，退出程序")
                 sys.exit(1)
             
             # 等待一下再启动前端
@@ -188,6 +294,7 @@ class ServiceManager:
             
             # 启动前端
             if not self.start_frontend():
+                print("❌ 前端启动失败，停止所有服务")
                 self.stop_services()
                 sys.exit(1)
             
@@ -196,8 +303,8 @@ class ServiceManager:
             
             print("\n" + "=" * 50)
             print("🎉 服务启动完成!")
-            print("📱 前端地址: http://localhost:5173")
-            print("🔧 后端地址: http://127.0.0.1:8000")
+            print(f"📱 前端地址: http://localhost:{self.frontend_port}")
+            print(f"🔧 后端地址: http://127.0.0.1:{self.backend_port}")
             print("💡 按 Ctrl+C 停止所有服务")
             print("=" * 50)
             

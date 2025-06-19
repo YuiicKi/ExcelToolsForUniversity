@@ -34,6 +34,8 @@ class ComparisonResultViewSet(viewsets.ModelViewSet):
             column1 = request.data.get('column1')
             column2 = request.data.get('column2')
             
+            print(f"比较文件请求参数: file1={file1_file.name if file1_file else None}, file2={file2_file.name if file2_file else None}, column1={column1}, column2={column2}")
+            
             if not all([file1_file, file2_file, column1, column2]):
                 return Response({'error': '缺少必要参数'}, status=status.HTTP_400_BAD_REQUEST)
             
@@ -44,13 +46,56 @@ class ComparisonResultViewSet(viewsets.ModelViewSet):
             file1_path = excel1.file.path
             file2_path = excel2.file.path
             
-            df1 = pd.read_excel(file1_path, usecols=column1)
-            df2 = pd.read_excel(file2_path, usecols=column2)
+            # 读取文件并根据文件类型选择合适的header
+            # 班级名单文件（file1）使用第二行作为header
+            try:
+                df1 = pd.read_excel(file1_path, header=1)
+                print(f"班级名单文件列名（第二行）: {list(df1.columns)}")
+                if column1 not in df1.columns:
+                    # 如果指定列名不存在，尝试使用第一行作为header
+                    df1 = pd.read_excel(file1_path, header=0)
+                    print(f"班级名单文件列名（第一行）: {list(df1.columns)}")
+                    if column1 not in df1.columns:
+                        # 如果还是不存在，按列字母处理
+                        print(f"使用列字母方式读取班级名单文件: {column1}")
+                        df1 = pd.read_excel(file1_path, usecols=column1)
+                        col1_data = df1.iloc[:, 0].dropna().astype(str).str.strip().tolist()
+                    else:
+                        print(f"使用第一行header读取班级名单文件列: {column1}")
+                        col1_data = df1[column1].dropna().astype(str).str.strip().tolist()
+                else:
+                    print(f"使用第二行header读取班级名单文件列: {column1}")
+                    col1_data = df1[column1].dropna().astype(str).str.strip().tolist()
+            except Exception as e:
+                print(f"读取班级名单文件出错: {e}")
+                # 如果出错，使用原始方法
+                df1 = pd.read_excel(file1_path, usecols=column1)
+                col1_data = df1.iloc[:, 0].dropna().astype(str).str.strip().tolist()
             
-            col1_data = df1.iloc[:, 0].dropna().astype(str).str.strip().tolist()
-            col2_data = df2.iloc[:, 0].dropna().astype(str).str.strip().tolist()
+            # 比较名单文件（file2）使用第一行作为header
+            try:
+                df2 = pd.read_excel(file2_path, header=0)
+                print(f"比较名单文件列名（第一行）: {list(df2.columns)}")
+                if column2 not in df2.columns:
+                    # 如果指定列名不存在，按列字母处理
+                    print(f"使用列字母方式读取比较名单文件: {column2}")
+                    df2 = pd.read_excel(file2_path, usecols=column2)
+                    col2_data = df2.iloc[:, 0].dropna().astype(str).str.strip().tolist()
+                else:
+                    print(f"使用第一行header读取比较名单文件列: {column2}")
+                    col2_data = df2[column2].dropna().astype(str).str.strip().tolist()
+            except Exception as e:
+                print(f"读取比较名单文件出错: {e}")
+                # 如果出错，使用原始方法
+                df2 = pd.read_excel(file2_path, usecols=column2)
+                col2_data = df2.iloc[:, 0].dropna().astype(str).str.strip().tolist()
+            
+            print(f"班级名单数据前5个: {col1_data[:5] if len(col1_data) > 0 else []}")
+            print(f"比较名单数据前5个: {col2_data[:5] if len(col2_data) > 0 else []}")
+            print(f"班级名单总数: {len(col1_data)}, 比较名单总数: {len(col2_data)}")
             
             missing = [name for name in col1_data if name not in col2_data]
+            print(f"缺失名单: {missing[:5] if len(missing) > 5 else missing}")
             
             comparison = ComparisonResult.objects.create(
                 file1=excel1,
@@ -164,9 +209,13 @@ class ComparisonResultViewSet(viewsets.ModelViewSet):
     def get_file_headers(self, request):
         """
         获取Excel文件的表头信息
+        支持指定读取哪一行：file_type参数指定文件类型
+        - class: 读取第二行（班级名单）
+        - compare: 读取第一行（比较名单）
         """
         try:
             file = request.FILES.get('file')
+            file_type = request.data.get('file_type', 'compare')  # 默认为compare类型
             
             if not file:
                 return Response({'error': '缺少文件参数'}, status=status.HTTP_400_BAD_REQUEST)
@@ -178,23 +227,61 @@ class ComparisonResultViewSet(viewsets.ModelViewSet):
             # 尝试读取前几行来确定表头
             headers = []
             
-            # 尝试不同的header位置
-            for i in range(5):
+            if file_type == 'class':
+                # 班级名单文件：优先尝试第二行作为表头（索引为1）
                 try:
-                    test_df = pd.read_excel(file_path, header=i, nrows=1)
+                    test_df = pd.read_excel(file_path, header=1, nrows=1)
                     test_headers = [str(col).strip() for col in test_df.columns if str(col).strip() and str(col) != 'nan']
                     if len(test_headers) > 0:
                         headers = test_headers
-                        break
-                except:
-                    continue
+                        print(f"班级名单文件使用第二行作为表头: {headers}")
+                except Exception as e:
+                    print(f"读取班级名单文件第二行失败: {e}")
+                    
+                # 如果第二行没有有效数据，再尝试其他行
+                if not headers:
+                    for i in range(5):
+                        try:
+                            test_df = pd.read_excel(file_path, header=i, nrows=1)
+                            test_headers = [str(col).strip() for col in test_df.columns if str(col).strip() and str(col) != 'nan']
+                            if len(test_headers) > 0:
+                                headers = test_headers
+                                print(f"班级名单文件使用第{i+1}行作为表头: {headers}")
+                                break
+                        except:
+                            continue
+            else:
+                # 比较名单文件：优先尝试第一行作为表头（索引为0）
+                try:
+                    test_df = pd.read_excel(file_path, header=0, nrows=1)
+                    test_headers = [str(col).strip() for col in test_df.columns if str(col).strip() and str(col) != 'nan']
+                    if len(test_headers) > 0:
+                        headers = test_headers
+                        print(f"比较名单文件使用第一行作为表头: {headers}")
+                except Exception as e:
+                    print(f"读取比较名单文件第一行失败: {e}")
+                    
+                # 如果第一行没有有效数据，再尝试其他行
+                if not headers:
+                    for i in range(5):
+                        try:
+                            test_df = pd.read_excel(file_path, header=i, nrows=1)
+                            test_headers = [str(col).strip() for col in test_df.columns if str(col).strip() and str(col) != 'nan']
+                            if len(test_headers) > 0:
+                                headers = test_headers
+                                print(f"比较名单文件使用第{i+1}行作为表头: {headers}")
+                                break
+                        except:
+                            continue
             
             # 如果还是没有找到，使用默认的列标识
             if not headers:
                 headers = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P']
+                print(f"使用默认列标识，文件类型: {file_type}")
             
             return Response({
                 'headers': headers,
+                'file_type': file_type,
                 'message': f'成功获取{len(headers)}个表头'
             })
             
@@ -1480,10 +1567,122 @@ class TemplateFillViewSet(viewsets.ViewSet):
             # 处理填充逻辑...
             # 这里应该有实际的填充逻辑，暂时返回成功响应
             
-            return Response({
-                'message': '模板填充功能需要完整实现',
-                'status': 'success'
-            })
+             # ---------------------- v2.0 版本实现开始 ----------------------
+            # 加载模板文件
+            template_wb = load_workbook(template_file)
+            template_ws = template_wb.active
+
+            # 提取班级和假期信息从文件名
+            class_name = ''
+            holiday_name = ''
+            try:
+                file_name = stats_file.name
+                match = re.search(r'(\d+级[^班]+班)([^离]+假期)', file_name)
+                if match:
+                    class_name = match.group(1)
+                    holiday_name = match.group(2)
+            except Exception as e:
+                print(f"提取文件名信息失败: {e}")
+
+            # 更新标题行
+            if class_name and holiday_name:
+                title_cell = template_ws['A1']
+                if title_cell.value and isinstance(title_cell.value, str):
+                    title_cell.value = f"{class_name}{holiday_name}离校去向统计表"
+
+            # 从第3行开始填充数据（假设前两行是标题和表头）
+            start_row = 3
+
+            # 处理数据：标准化日期格式和处理不离校的情况
+            for col in ['请输入离校时间（必填）', '请输入返校时间（必填）']:
+                if col in stats_df.columns:
+                    stats_df[col] = stats_df[col].apply(lambda x: standardize_date(str(x)) if pd.notna(x) else '')
+
+            # 处理不离校的情况
+            if '是否离校（必填）' in stats_df.columns:
+                for idx, row in stats_df.iterrows():
+                    flag = str(row['是否离校（必填）']).strip().lower() if pd.notna(row['是否离校（必填）']) else ''
+                    if flag in ['否', 'no', '不', '不离校']:
+                        stats_df.at[idx, '请输入离校时间（必填）'] = '不离校'
+                        stats_df.at[idx, '请输入离校去向（必填）'] = '不离校'
+                        stats_df.at[idx, '请输入返校时间（必填）'] = '不离校'
+
+            # 如果使用信息文件，处理离校去向
+            unmatched_students = []
+            home_address_column = None
+            if use_info_file and info_df is not None:
+                for column in info_df.columns:
+                    if '家庭地址' in column or '家庭住址' in column:
+                        home_address_column = column
+                        break
+                if not home_address_column and len(info_df.columns) > 0:
+                    home_address_column = info_df.columns[-1]
+
+                if home_address_column:
+                    for idx, row in stats_df.iterrows():
+                        flag = str(row['是否离校（必填）']).strip().lower() if '是否离校（必填）' in stats_df.columns and pd.notna(row['是否离校（必填）']) else ''
+                        if flag in ['否', 'no', '不', '不离校']:
+                            continue
+                        student_name = row.get('请输入你的姓名（必填）', '')
+                        student_id = row.get('请输入你的学号（必填）', '')
+                        destination = row.get('请输入离校去向（必填）', '')
+
+                        student_info = None
+                        if student_id and '学号' in info_df.columns:
+                            student_info = info_df[info_df['学号'] == str(student_id)]
+                        if (student_info is None or student_info.empty) and student_name and '姓名' in info_df.columns:
+                            student_info = info_df[info_df['姓名'] == student_name]
+
+                        if student_info is not None and not student_info.empty:
+                            home_address = student_info.iloc[0].get(home_address_column, '')
+                            if isinstance(destination, str) and destination.strip() in ['家', '回家']:
+                                stats_df.at[idx, '请输入离校去向（必填）'] = home_address
+                            else:
+                                similarity = address_similarity(destination, home_address)
+                                if similarity >= 0.2:
+                                    stats_df.at[idx, '请输入离校去向（必填）'] = home_address
+                                else:
+                                    unmatched_students.append({'姓名': student_name, '学号': student_id, '离校去向': destination, '家庭地址': home_address, '相似度': similarity})
+                        else:
+                            if student_name or student_id:
+                                unmatched_students.append({'姓名': student_name, '学号': student_id, '离校去向': destination, '家庭地址': '未找到', '相似度': 0})
+
+            # 按学号排序
+            if '请输入你的学号（必填）' in stats_df.columns:
+                stats_df['请输入你的学号（必填）'] = stats_df['请输入你的学号（必填）'].astype(str)
+                stats_df = stats_df.sort_values(by='请输入你的学号（必填）')
+
+            # 写入模板表
+            for index, row in stats_df.iterrows():
+                current_row = start_row + stats_df.index.get_indexer([index])[0]
+                template_ws.cell(row=current_row, column=1, value=stats_df.index.get_indexer([index])[0] + 1)
+                col_index = 2
+                for stats_col, template_col in column_mapping.items():
+                    if stats_col in stats_df.columns:
+                        template_ws.cell(row=current_row, column=col_index, value=row.get(stats_col, ''))
+                    col_index += 1
+
+            # 删除多余行
+            last_row = start_row + len(stats_df) - 1
+            for row_idx in range(template_ws.max_row, last_row, -1):
+                template_ws.delete_rows(row_idx)
+
+            # 保存到内存并转换 Base64
+            output = io.BytesIO()
+            template_wb.save(output)
+            output.seek(0)
+            import base64
+            excel_base64 = base64.b64encode(output.getvalue()).decode('utf-8')
+
+            response_data = {
+                'unmatched_students': unmatched_students,
+                'unmatched_count': len(unmatched_students),
+                'excel_file': excel_base64,
+                'filename': output_filename
+            }
+
+            return Response(response_data, status=status.HTTP_200_OK)
+            # ---------------------- v2.0 版本实现结束 ----------------------
             
         except Exception as e:
             print(f"填充模板出错：{str(e)}")
