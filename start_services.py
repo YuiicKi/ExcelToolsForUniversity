@@ -3,6 +3,12 @@
 """
 一键启动前后端服务脚本
 使用方法: python start_services.py
+
+新增功能:
+- 实时显示Django和Vue服务的输出信息
+- 彩色区分不同服务的日志 (Django: 绿色, Vue: 蓝色)
+- 显示详细的错误信息和退出码
+- 区分stdout和stderr输出
 """
 
 import os
@@ -12,6 +18,7 @@ import time
 import signal
 import threading
 import socket
+import select
 from pathlib import Path
 
 class ServiceManager:
@@ -25,6 +32,8 @@ class ServiceManager:
         self.frontend_process = None
         self.backend_port = 8000
         self.frontend_port = 5173
+        self.backend_output_thread = None
+        self.frontend_output_thread = None
         
     def check_port_available(self, port):
         """检查端口是否可用"""
@@ -73,7 +82,31 @@ class ServiceManager:
         except Exception as e:
             print(f"⚠️  无法停止占用端口{port}的进程: {e}")
         return False
-        
+
+    def stream_output(self, process, service_name, color_code):
+        """实时显示进程输出"""
+        def read_stream(stream, prefix):
+            try:
+                while True:
+                    line = stream.readline()
+                    if not line:
+                        break
+                    line = line.decode('utf-8', errors='ignore').rstrip()
+                    if line:
+                        print(f"\033[{color_code}m[{service_name}-{prefix}]\033[0m {line}")
+                        sys.stdout.flush()
+            except Exception as e:
+                print(f"⚠️  读取{service_name}输出时出错: {e}")
+
+        # 为stdout和stderr创建单独的线程
+        stdout_thread = threading.Thread(target=read_stream, args=(process.stdout, "OUT"), daemon=True)
+        stderr_thread = threading.Thread(target=read_stream, args=(process.stderr, "ERR"), daemon=True)
+
+        stdout_thread.start()
+        stderr_thread.start()
+
+        return stdout_thread, stderr_thread
+
     def check_requirements(self):
         """检查必要的文件和目录是否存在"""
         print("🔍 检查项目环境...")
@@ -150,7 +183,9 @@ class ServiceManager:
                     shell=True,
                     creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
                     stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE
+                    stderr=subprocess.PIPE,
+                    universal_newlines=False,
+                    bufsize=0
                 )
             else:
                 self.backend_process = subprocess.Popen(
@@ -158,21 +193,20 @@ class ServiceManager:
                     shell=True,
                     preexec_fn=os.setsid,
                     stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE
+                    stderr=subprocess.PIPE,
+                    universal_newlines=False,
+                    bufsize=0
                 )
-            
+
             print(f"✅ Django后端服务启动中... (http://127.0.0.1:{self.backend_port})")
-            
+
+            # 启动输出流监控线程（绿色显示）
+            self.backend_output_thread = self.stream_output(self.backend_process, "Django", "32")
+
             # 等待一段时间检查进程是否成功启动
             time.sleep(3)
             if self.backend_process.poll() is not None:
-                # 进程已退出，获取错误信息
-                stdout, stderr = self.backend_process.communicate()
-                print(f"❌ Django后端启动失败:")
-                if stderr:
-                    print(f"错误信息: {stderr.decode()}")
-                if stdout:
-                    print(f"输出信息: {stdout.decode()}")
+                print(f"❌ Django后端启动失败，进程已退出")
                 return False
             
             return True
@@ -204,16 +238,28 @@ class ServiceManager:
                 self.frontend_process = subprocess.Popen(
                     cmd,
                     shell=True,
-                    creationflags=subprocess.CREATE_NEW_PROCESS_GROUP
+                    creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    universal_newlines=False,
+                    bufsize=0
                 )
             else:
                 self.frontend_process = subprocess.Popen(
                     cmd,
                     shell=True,
-                    preexec_fn=os.setsid
+                    preexec_fn=os.setsid,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    universal_newlines=False,
+                    bufsize=0
                 )
-            
+
             print(f"✅ Vue前端服务启动中... (http://localhost:{self.frontend_port})")
+
+            # 启动输出流监控线程（蓝色显示）
+            self.frontend_output_thread = self.stream_output(self.frontend_process, "Vue", "34")
+
             return True
             
         except Exception as e:
@@ -311,14 +357,28 @@ class ServiceManager:
             # 保持脚本运行
             while True:
                 time.sleep(1)
-                
+
                 # 检查进程是否还在运行
                 if self.backend_process and self.backend_process.poll() is not None:
-                    print("❌ Django后端服务意外停止")
+                    print(f"❌ Django后端服务意外停止 (退出码: {self.backend_process.returncode})")
+                    # 尝试获取最后的输出
+                    try:
+                        remaining_stdout, remaining_stderr = self.backend_process.communicate(timeout=1)
+                        if remaining_stderr:
+                            print(f"最后的错误信息: {remaining_stderr.decode('utf-8', errors='ignore')}")
+                    except:
+                        pass
                     break
-                    
+
                 if self.frontend_process and self.frontend_process.poll() is not None:
-                    print("❌ Vue前端服务意外停止")
+                    print(f"❌ Vue前端服务意外停止 (退出码: {self.frontend_process.returncode})")
+                    # 尝试获取最后的输出
+                    try:
+                        remaining_stdout, remaining_stderr = self.frontend_process.communicate(timeout=1)
+                        if remaining_stderr:
+                            print(f"最后的错误信息: {remaining_stderr.decode('utf-8', errors='ignore')}")
+                    except:
+                        pass
                     break
                     
         except KeyboardInterrupt:
