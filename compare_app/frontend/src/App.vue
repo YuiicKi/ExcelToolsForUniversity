@@ -33,10 +33,13 @@ const handleSelect = (key: string) => {
               <span>文件比较</span>
             </li>
             <li :class="{ active: activeIndex === 'template-fill' }" @click="handleSelect('template-fill')">
-              <span>模板填充</span>
+              <span>去向表填充</span>
             </li>
             <li :class="{ active: activeIndex === 'mix' }" @click="handleSelect('mix')">
               <span>综测计算</span>
+            </li>
+            <li :class="{ active: activeIndex === 'gpa-calculate' }" @click="handleSelect('gpa-calculate')">
+              <span>绩点计算</span>
             </li>
           </ul>
         </div>

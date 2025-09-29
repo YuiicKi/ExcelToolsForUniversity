@@ -10,7 +10,8 @@ from rest_framework.parsers import MultiPartParser, FormParser
 from django.http import HttpResponse
 import io
 from openpyxl import load_workbook
-from openpyxl.styles import PatternFill, Font
+from openpyxl.styles import PatternFill, Font, Alignment, Border, Side
+from openpyxl.utils import get_column_letter
 import re
 import difflib
 import numpy as np
@@ -371,23 +372,27 @@ class ComparisonResultViewSet(viewsets.ModelViewSet):
             print(f"课程性质列：{course_type_col}")
             print(f"学分列：{credit_col}")
             
-            # 筛选非公共选修课程
-            filtered_df = df[df[course_type_col].astype(str).str.strip() != '公共选修']
-            
+            # 筛选课程：仅排除公共选修（保持与绩点计算一致）
+            course_type_values = df[course_type_col].astype(str).str.strip()
+            filtered_df = df[
+                (course_type_values != '公共选修') &
+                (~course_type_values.isin(['', 'nan', 'None', 'NaN']))
+            ]
+
             # 获取课程名称和学分
             course_data = []
-            
+
             for _, row in filtered_df.iterrows():
                 course_name = str(row[course_name_col]).strip() if pd.notna(row[course_name_col]) else None
                 if not course_name:
                     continue
-                
+
                 # 过滤掉体育课程
                 if course_name.startswith('体育'):
                     continue
-                
-                # 统一英语和日语为外语
-                if course_name.startswith('英语3') or course_name.startswith('日语'):
+
+                # 统一所有英语课程和日语为外语
+                if '英语' in course_name or course_name.startswith('日语'):
                     course_name = '外语'
                 
                 # 获取学分
@@ -599,8 +604,12 @@ class ComparisonResultViewSet(viewsets.ModelViewSet):
             
             # 构建课程详细信息映射和学生成绩映射
             if course_name_col and course_type_col:
-                # 先筛选非公共选修课程
-                filtered_df = df[df[course_type_col].astype(str).str.strip() != '公共选修']
+                # 筛选课程：仅排除公共选修（保持与绩点计算一致）
+                course_type_values = df[course_type_col].astype(str).str.strip()
+                filtered_df = df[
+                    (course_type_values != '公共选修') &
+                    (~course_type_values.isin(['', 'nan', 'None', 'NaN']))
+                ]
                 print(f"原始数据行数: {len(df)}")
                 print(f"筛选后的数据行数: {len(filtered_df)}")
                 
@@ -670,9 +679,9 @@ class ComparisonResultViewSet(viewsets.ModelViewSet):
                         
                         continue  # 体育课程不参与其他处理
                     
-                    # 统一英语和日语为外语
+                    # 统一所有英语课程和日语为外语
                     original_course_name = course_name
-                    if course_name.startswith('英语3') or course_name.startswith('日语'):
+                    if '英语' in course_name or course_name.startswith('日语'):
                         course_name = '外语'
                     
                     # 检查课程是否在选中列表中
@@ -1260,6 +1269,9 @@ class ComparisonResultViewSet(viewsets.ModelViewSet):
             else:
                 print("没有发现不及格学生")
             
+            # 强制Excel重新计算所有公式
+            wb.calculation.calcMode = 'automatic'
+
             # 保存到内存中
             output = io.BytesIO()
             wb.save(output)
@@ -1482,6 +1494,453 @@ def extract_province_city(address):
     
     return province + city
 
+class GpaCalculateViewSet(viewsets.ViewSet):
+    parser_classes = [MultiPartParser, FormParser]
+
+    @action(detail=False, methods=['post'], parser_classes=[MultiPartParser, FormParser])
+    def calculate_gpa(self, request):
+        """
+        绩点计算功能：从成绩表提取必修课程数据，填入绩点模版
+        """
+        try:
+            workbook_file = request.FILES.get('workbook_file')
+            template_file = request.FILES.get('template_file')
+
+            if not all([workbook_file, template_file]):
+                return Response({'error': '请上传成绩表和绩点模版文件'}, status=status.HTTP_400_BAD_REQUEST)
+
+            # 保存上传的文件
+            workbook_excel = ExcelFile.objects.create(file=workbook_file, name=workbook_file.name)
+            template_excel = ExcelFile.objects.create(file=template_file, name=template_file.name)
+
+            workbook_path = workbook_excel.file.path
+            template_path = template_excel.file.path
+
+            print(f"工作簿文件: {workbook_path}")
+            print(f"模版文件: {template_path}")
+
+            # 读取工作簿文件，查找必修课程数据
+            workbook_data = self._read_workbook_file(workbook_path)
+            if workbook_data is None:
+                return Response({'error': '无法读取工作簿文件或找不到必修课程数据'}, status=status.HTTP_400_BAD_REQUEST)
+
+            # 加载模版文件
+            from openpyxl import load_workbook
+            template_wb = load_workbook(template_path)
+            template_ws = template_wb.active
+
+            # 填充数据到模版
+            self._fill_gpa_template(template_ws, workbook_data)
+
+            # 保存到内存
+            output = io.BytesIO()
+            template_wb.save(output)
+            output.seek(0)
+
+            # 转换为Base64
+            import base64
+            excel_base64 = base64.b64encode(output.getvalue()).decode('utf-8')
+
+            return Response({
+                'excel_file': excel_base64,
+                'filename': f'绩点计算结果_{template_file.name}',
+                'course_count': len(workbook_data['unique_courses']),
+                'student_count': len(workbook_data['student_courses']),
+                'message': f'成功处理{len(workbook_data["unique_courses"])}门必修课程，{len(workbook_data["student_courses"])}个学生的绩点数据'
+            })
+
+        except Exception as e:
+            print(f"绩点计算出错：{str(e)}")
+            return Response({'error': f'处理文件失败：{str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    def _read_workbook_file(self, file_path):
+        """
+        读取工作簿文件，提取必修课程的课程名、学分、绩点数据
+        根据分析，成绩表的结构：
+        第1行: 学号,姓名,课程名称,学分,总评成绩,折算成绩,补考成绩,重修成绩,绩点,课程性质...
+        """
+        try:
+            # 直接读取，第1行作为表头
+            df = pd.read_excel(file_path, header=0)
+            print(f"工作簿文件列名: {list(df.columns)}")
+            print(f"数据形状: {df.shape}")
+
+            # 根据实际列名进行精确匹配
+            course_name_col = '课程名称'
+            credit_col = '学分'
+            gpa_col = '绩点'
+            course_type_col = '课程性质'
+            student_id_col = '学号'
+
+            # 验证关键列是否存在
+            required_columns = [course_name_col, credit_col, gpa_col, course_type_col, student_id_col]
+            missing_columns = [col for col in required_columns if col not in df.columns]
+
+            if missing_columns:
+                print(f"缺少必要的列: {missing_columns}")
+                print(f"可用列: {list(df.columns)}")
+                return None
+
+            print(f"找到关键列: 课程名称={course_name_col}, 学分={credit_col}, 绩点={gpa_col}")
+
+            # 筛选必修课程并按学生分组
+            student_courses = {}  # {学号: {课程名称: 课程数据}}
+            unique_courses = set()  # 去重的课程名称
+
+            for _, row in df.iterrows():
+                course_name = str(row[course_name_col]).strip() if pd.notna(row[course_name_col]) else None
+                credit = row[credit_col] if pd.notna(row[credit_col]) else None
+                gpa = row[gpa_col] if pd.notna(row[gpa_col]) else None
+                course_type = str(row[course_type_col]).strip() if pd.notna(row[course_type_col]) else ''
+                student_id = str(row[student_id_col]).strip() if pd.notna(row[student_id_col]) else None
+
+                if not course_type:
+                    continue
+
+                if course_type == '公共选修':
+                    continue
+
+                if not course_name or course_name in ['nan', 'None'] or not student_id:
+                    continue
+
+                # 归类体育课程
+                normalized_course_name = '体育' if course_name and '体育' in course_name else course_name
+
+                try:
+                    credit_float = float(credit)
+                    gpa_float = float(gpa)
+
+                    if student_id not in student_courses:
+                        student_courses[student_id] = {}
+
+                    if normalized_course_name not in student_courses[student_id]:
+                        student_courses[student_id][normalized_course_name] = {
+                            'course_name': normalized_course_name,
+                            'credit': credit_float,
+                            'gpa': gpa_float
+                        }
+                    else:
+                        existing_course = student_courses[student_id][normalized_course_name]
+
+                        # 体育课合并时保留更高的绩点，其他课程则保留最新绩点
+                        if normalized_course_name == '体育':
+                            if gpa_float > existing_course['gpa']:
+                                existing_course['gpa'] = gpa_float
+                            if credit_float and credit_float > 0:
+                                existing_course['credit'] = credit_float
+                        else:
+                            existing_course['gpa'] = gpa_float
+                            if credit_float and credit_float > 0:
+                                existing_course['credit'] = credit_float
+
+                    unique_courses.add(normalized_course_name)
+
+                except (ValueError, TypeError):
+                    continue
+
+            print(f"找到{len(student_courses)}个学生的必修课程数据")
+            print(f"找到{len(unique_courses)}门不同的必修课程")
+
+            # 显示课程列表
+            print("必修课程列表:")
+            for i, course in enumerate(sorted(unique_courses)):
+                print(f"  {i+1}. {course}")
+
+            # 确保课程列表是排序的
+            unique_courses = sorted(list(unique_courses))
+
+            # 将学生课程字典转换为列表结构供后续处理
+            student_courses_list = {
+                student_id: list(courses.values()) for student_id, courses in student_courses.items()
+            }
+
+            # 显示学生数据示例
+            sample_students = list(student_courses_list.keys())[:3]
+            for student_id in sample_students:
+                courses = student_courses_list[student_id]
+                print(f"学生 {student_id} 的课程数量: {len(courses)}")
+
+            # 返回结构化数据
+            return {
+                'student_courses': student_courses_list,
+                'unique_courses': list(unique_courses)
+            }
+
+        except Exception as e:
+            print(f"读取工作簿文件失败: {e}")
+            return None
+
+    def _fill_gpa_template(self, worksheet, course_data):
+        """
+        将课程数据填入绩点模版
+        根据分析，绩点模版的结构：
+        第1行: 学号,姓名,,专业理论平均分,
+        第2行: 学分数,,,分数,排名
+        学生数据从第3行开始
+
+        需求：姓名右侧到专业理论课平均分列之间填必修课课程名，
+        动态插入列来容纳所有必修课程
+        """
+        try:
+            student_courses = course_data['student_courses']
+            unique_courses = course_data['unique_courses']
+
+            print(f"开始填充模版，共{len(unique_courses)}门课程，{len(student_courses)}个学生")
+
+            # 首先处理合并单元格问题
+            print("检查并解除合并单元格...")
+            merged_ranges = list(worksheet.merged_cells.ranges)
+            for merged_range in merged_ranges:
+                print(f"发现合并单元格: {merged_range}")
+                worksheet.unmerge_cells(str(merged_range))
+            print(f"已解除{len(merged_ranges)}个合并单元格")
+
+            # 找到"专业理论平均分"列的位置
+            theory_avg_col = None
+            for col in range(1, worksheet.max_column + 1):
+                cell_value = worksheet.cell(row=1, column=col).value
+                if cell_value and '专业理论平均分' in str(cell_value):
+                    theory_avg_col = col
+                    break
+
+            if not theory_avg_col:
+                print("未找到专业理论平均分列，使用默认位置")
+                theory_avg_col = 4
+
+            print(f"找到专业理论平均分列在第{theory_avg_col}列")
+
+            # 计算需要插入的列数
+            courses_to_fill = unique_courses
+            courses_needed = len(courses_to_fill)
+            start_col = 3  # 从C列开始填充课程
+
+            # 绩点模版对课程名称和学分行的背景色要求
+            course_title_fill = PatternFill(start_color="FFD9E2F3", end_color="FFD9E2F3", fill_type="solid")
+            course_credit_fill = PatternFill(start_color="FFFFFF00", end_color="FFFFFF00", fill_type="solid")
+
+            # 当前"专业理论平均分"和"姓名"之间的可用列数
+            available_cols = theory_avg_col - start_col
+            cols_to_insert = max(0, courses_needed - available_cols)
+
+            print(f"需要填充{courses_needed}门课程，当前可用{available_cols}列，需要插入{cols_to_insert}列")
+
+            # 如果需要插入列，在"专业理论平均分"列之前插入
+            if cols_to_insert > 0:
+                print(f"在第{theory_avg_col}列之前插入{cols_to_insert}列")
+                for _ in range(cols_to_insert):
+                    worksheet.insert_cols(theory_avg_col)
+                # 更新"专业理论平均分"列的位置
+                theory_avg_col += cols_to_insert
+
+            # 填充课程名称到第1行（从C列开始）
+            print(f"开始填充{len(courses_to_fill)}门课程:")
+            for i, course_name in enumerate(courses_to_fill):
+                col_index = start_col + i
+                course_cell = worksheet.cell(row=1, column=col_index)
+                course_cell.value = course_name
+                course_cell.fill = course_title_fill
+                print(f"  {i+1}. 填充课程名 '{course_name}' 到第1行第{col_index}列")
+
+            # 为每门课程计算平均学分并填充到第2行
+            course_credits = {}
+            for student_id, courses in student_courses.items():
+                for course in courses:
+                    course_name = course['course_name']
+                    if course_name not in course_credits:
+                        course_credits[course_name] = []
+                    course_credits[course_name].append(course['credit'])
+
+            print(f"开始填充学分:")
+            for i, course_name in enumerate(courses_to_fill):
+                col_index = start_col + i
+                credit_cell = worksheet.cell(row=2, column=col_index)
+                credit_cell.fill = course_credit_fill
+                if course_name in course_credits:
+                    # 使用该课程的第一个学分值（通常每门课学分是固定的）
+                    credit_value = course_credits[course_name][0]
+                    credit_cell.value = credit_value
+                    print(f"  {i+1}. 填充课程 '{course_name}' 的学分 {credit_value} 到第2行第{col_index}列")
+                else:
+                    credit_cell.value = ''
+                    print(f"  {i+1}. 警告: 课程 '{course_name}' 没有学分信息")
+
+            # 填充学生绩点数据（从第3行开始）
+            filled_count = 0
+            missing_count = 0
+            student_start_row = 3
+
+            row_index = student_start_row
+            while row_index <= worksheet.max_row:
+                # 读取模版中的学号
+                student_id_cell = worksheet.cell(row=row_index, column=1)  # A列
+                template_student_id = str(student_id_cell.value).strip() if student_id_cell.value else None
+
+                if not template_student_id or template_student_id == 'None':
+                    row_index += 1
+                    continue
+
+                print(f"处理学生: {template_student_id} (第{row_index}行)")
+
+                # 查找该学生在工作簿中的课程数据
+                if template_student_id in student_courses:
+                    student_course_list = student_courses[template_student_id]
+
+                    # 为每门要填充的课程查找该学生的绩点
+                    for i, course_name in enumerate(courses_to_fill):
+                        col_index = start_col + i
+
+                        # 在该学生的课程列表中查找这门课程
+                        course_gpa = None
+                        for course in student_course_list:
+                            if course['course_name'] == course_name:
+                                course_gpa = course['gpa']
+                                break
+
+                        if course_gpa is not None:
+                            worksheet.cell(row=row_index, column=col_index, value=course_gpa)
+                            filled_count += 1
+                        else:
+                            # 如果学生没有这门课的绩点，填入空值
+                            worksheet.cell(row=row_index, column=col_index, value='')
+                            missing_count += 1
+
+                    print(f"学生 {template_student_id}: 填充了{len([c for c in student_course_list])}门课程的绩点")
+                else:
+                    print(f"在工作簿中未找到学生 {template_student_id} 的数据")
+                    # 为该学生的所有课程列填入空值
+                    for i in range(len(courses_to_fill)):
+                        col_index = start_col + i
+                        worksheet.cell(row=row_index, column=col_index, value='')
+
+                row_index += 1
+
+            # 填充专业理论平均分公式到学生成绩行
+            print("开始填充专业理论平均分公式...")
+
+            # 计算实际的课程数据范围
+            course_start_col = 3  # C列开始
+            course_end_col = course_start_col + len(courses_to_fill) - 1  # 最后一门课程的列
+
+            # 将列索引转换为Excel列字母
+            def col_index_to_letter(col_idx):
+                if col_idx <= 26:
+                    return chr(ord('A') + col_idx - 1)
+                else:
+                    # 处理超过Z列的情况 (AA, AB, etc.)
+                    first_letter = chr(ord('A') + (col_idx - 1) // 26 - 1)
+                    second_letter = chr(ord('A') + (col_idx - 1) % 26)
+                    return first_letter + second_letter
+
+            course_start_letter = col_index_to_letter(course_start_col)
+            course_end_letter = col_index_to_letter(course_end_col)
+
+            print(f"课程数据范围: {course_start_letter}列到{course_end_letter}列 (第{course_start_col}列到第{course_end_col}列)")
+            print(f"专业理论平均分列: 第{theory_avg_col}列")
+
+            # 为每个学生行添加动态的加权平均分公式
+            formula_count = 0
+            student_rows = []
+            for row in range(3, worksheet.max_row + 1):  # 从第3行开始
+                student_id_cell = worksheet.cell(row=row, column=1)
+                if student_id_cell.value:
+                    student_rows.append(row)
+                    # 构建动态的加权平均分公式
+                    # =SUMPRODUCT(C3:O3*$C$2:$O$2*(C3:O3<>""))/SUMPRODUCT($C$2:$O$2*(C3:O3<>""))
+                    score_range = f"{course_start_letter}{row}:{course_end_letter}{row}"
+                    credit_range = f"${course_start_letter}$2:${course_end_letter}$2"  # 第2行是学分
+
+                    formula = f'=SUMPRODUCT({score_range}*{credit_range}*({score_range}<>""))/SUMPRODUCT({credit_range}*({score_range}<>""))'
+
+                    # 填充到专业理论平均分列
+                    worksheet.cell(row=row, column=theory_avg_col, value=formula)
+                    formula_count += 1
+
+                    if formula_count <= 3:  # 只显示前3个学生的公式示例
+                        print(f"  第{row}行学生公式: {formula}")
+
+            print(f"已为{formula_count}个学生添加专业理论平均分公式")
+            print(f"公式格式: =SUMPRODUCT(成绩范围*学分范围*(成绩范围<>\"\"))/SUMPRODUCT(学分范围*(成绩范围<>\"\"))")
+            print(f"填充完成: 成功填充 {filled_count} 个绩点数据，缺失 {missing_count} 个数据")
+            print(f"最终工作表列数: {worksheet.max_column}")
+
+            ranking_col = None
+            for col in range(1, worksheet.max_column + 1):
+                header_values = [worksheet.cell(row=row_idx, column=col).value for row_idx in (1, 2) if row_idx <= worksheet.max_row]
+                if any(value and '排名' in str(value) for value in header_values):
+                    ranking_col = col
+                    break
+
+            if ranking_col and student_rows:
+                avg_col_letter = col_index_to_letter(theory_avg_col)
+                avg_range = f"${avg_col_letter}${student_rows[0]}:${avg_col_letter}${student_rows[-1]}"
+                for row in student_rows:
+                    rank_formula = f"=RANK({avg_col_letter}{row},{avg_range},0)"
+                    worksheet.cell(row=row, column=ranking_col, value=rank_formula)
+                print(f"已为{len(student_rows)}个学生填充排名公式，排名列在第{ranking_col}列")
+            else:
+                print("未找到排名列或没有学生数据，无法填充排名公式")
+
+            # 合并姓名列的前两行单元格
+            name_col = None
+            for col in range(1, worksheet.max_column + 1):
+                if worksheet.cell(row=1, column=col).value == '姓名':
+                    name_col = col
+                    break
+
+            if name_col:
+                worksheet.cell(row=2, column=name_col, value=None)
+                worksheet.merge_cells(start_row=1, start_column=name_col, end_row=2, end_column=name_col)
+                print(f"已合并姓名列: 第{name_col}列的第1-2行")
+            else:
+                print("未找到姓名列，跳过姓名单元格合并")
+
+            # 合并专业理论平均分列与右侧单元格
+            theory_avg_right_col = theory_avg_col + 1
+            if theory_avg_right_col <= worksheet.max_column:
+                right_cell_value = worksheet.cell(row=1, column=theory_avg_right_col).value
+                if right_cell_value not in (None, ''):
+                    print(f"警告: 右侧单元格原有值 '{right_cell_value}'，合并后将覆盖")
+                worksheet.merge_cells(
+                    start_row=1,
+                    start_column=theory_avg_col,
+                    end_row=1,
+                    end_column=theory_avg_right_col
+                )
+                print(f"已合并专业理论平均分列: 第{theory_avg_col}列至第{theory_avg_right_col}列")
+            else:
+                print("未找到专业理论平均分右侧单元格，跳过合并")
+
+            # 表格内容居中
+            center_alignment = Alignment(horizontal='center', vertical='center')
+            for row in worksheet.iter_rows(
+                min_row=1,
+                max_row=worksheet.max_row,
+                min_col=1,
+                max_col=worksheet.max_column
+            ):
+                for cell in row:
+                    cell.alignment = center_alignment
+
+            # 为填充过的列添加细黑色边框
+            thin_side = Side(style='thin', color='000000')
+            thin_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+
+            columns_to_border = list(range(start_col, course_end_col + 1))
+            if theory_avg_col:
+                columns_to_border.append(theory_avg_col)
+            if ranking_col:
+                columns_to_border.append(ranking_col)
+
+            columns_to_border = sorted({col for col in columns_to_border if col and col <= worksheet.max_column})
+
+            for col_idx in columns_to_border:
+                for row_idx in range(1, worksheet.max_row + 1):
+                    worksheet.cell(row=row_idx, column=col_idx).border = thin_border
+
+        except Exception as e:
+            print(f"填充模版失败: {e}")
+            raise e
+
 class TemplateFillViewSet(viewsets.ViewSet):
     parser_classes = [MultiPartParser, FormParser]
     
@@ -1687,4 +2146,3 @@ class TemplateFillViewSet(viewsets.ViewSet):
         except Exception as e:
             print(f"填充模板出错：{str(e)}")
             return Response({'error': f'处理文件失败：{str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-
