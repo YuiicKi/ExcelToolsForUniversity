@@ -847,82 +847,98 @@ class ComparisonResultViewSet(viewsets.ModelViewSet):
             from openpyxl import load_workbook
             wb = load_workbook(template_path)
             ws = wb.active
-            
-            # 从D5开始填充课程名称
-            start_col = 4  # D列
-            start_row = 5  # 第5行
-            credit_row = 6  # 第6行填充学分
-            student_start_row = 7  # B7开始是学号
-            
-            # 处理合并单元格
+
+            # 首先处理所有合并单元格
+            print("处理合并单元格...")
             merged_ranges = list(ws.merged_cells.ranges)
+            for merged_range in merged_ranges:
+                print(f"解除合并: {merged_range}")
+                ws.unmerge_cells(str(merged_range))
+
+            # 查找关键列位置
+            header_row = None
+            student_col = None
+            name_col = None
+            theory_avg_col = None
+
+            # 扫描前10行找到标题行
+            for row in range(1, 11):
+                for col in range(1, min(50, ws.max_column + 1)):
+                    cell_value = ws.cell(row=row, column=col).value
+                    if cell_value:
+                        cell_str = str(cell_value).strip()
+                        if '学号' in cell_str:
+                            header_row = row
+                            student_col = col
+                        elif '姓名' in cell_str:
+                            name_col = col
+                        elif '专业理论平均分' in cell_str:
+                            theory_avg_col = col
+                if header_row:
+                    break
+
+            print(f"找到标题行: {header_row}, 学号列: {student_col}, 姓名列: {name_col}, 专业理论平均分列: {theory_avg_col}")
+
+            if not header_row or not name_col:
+                raise ValueError("无法找到标题行或关键列")
+
+            # 确定插入位置和需要插入的列数
+            insert_after_col = name_col  # 在姓名后插入
+            num_courses = len(selected_courses)
+            credit_row = header_row + 1  # 学分行在标题行下一行
+            student_start_row = header_row + 2  # 学生数据从标题行后第二行开始
             
-            # 填充课程名称到D5开始的列，同时填充学分到D6
+            # 插入课程列
+            print(f"在第{insert_after_col}列后插入{num_courses}列...")
+            ws.insert_cols(insert_after_col + 1, num_courses)
+
+            # 填充课程名称和学分
             for i, course in enumerate(selected_courses):
-                col_index = start_col + i
-                # 将列索引转换为Excel列字母
-                if col_index <= 26:
-                    col_letter = chr(ord('A') + col_index - 1)
-                else:
-                    col_letter = f"{chr(ord('A') + (col_index - 1) // 26 - 1)}{chr(ord('A') + (col_index - 1) % 26)}"
-                
-                # 填充课程名称（D5行）
-                course_cell_address = f"{col_letter}{start_row}"
-                current_cell = ws[course_cell_address]
-                
-                # 如果是合并单元格，先解除合并
-                for merged_range in merged_ranges[:]:  # 使用切片创建副本来避免迭代时修改列表
-                    if current_cell.coordinate in merged_range:
-                        print(f"解除合并单元格: {merged_range}")
-                        ws.unmerge_cells(str(merged_range))
-                        merged_ranges.remove(merged_range)
-                        break
-                
+                col_index = insert_after_col + 1 + i
+                col_letter = get_column_letter(col_index)
+
                 # 填充课程名称
-                try:
-                    ws.cell(row=start_row, column=col_index, value=course)
-                    print(f"填充课程 '{course}' 到 {col_letter}{start_row}")
-                except Exception as cell_error:
-                    print(f"写入课程名称单元格 {col_letter}{start_row} 时出错: {cell_error}")
-                    # 尝试直接访问单元格
-                    ws[course_cell_address].value = course
-                    print(f"使用备用方法填充课程 '{course}' 到 {col_letter}{start_row}")
-                
-                # 填充学分（D6行）
-                credit_cell_address = f"{col_letter}{credit_row}"
-                credit_cell = ws[credit_cell_address]
-                
-                # 检查学分行是否有合并单元格
-                for merged_range in merged_ranges[:]:
-                    if credit_cell.coordinate in merged_range:
-                        print(f"解除学分行合并单元格: {merged_range}")
-                        ws.unmerge_cells(str(merged_range))
-                        merged_ranges.remove(merged_range)
-                        break
+                ws.cell(row=header_row, column=col_index, value=course)
+                print(f"填充课程 '{course}' 到 {col_letter}{header_row}")
                 
                 # 获取课程对应的学分
-                credit_value = "未知"  # 默认值
+                credit_value = 0  # 默认值
                 if course in course_details_map and course_details_map[course]['credit'] is not None:
                     credit_value = course_details_map[course]['credit']
-                
+
                 # 填充学分
-                try:
-                    ws.cell(row=credit_row, column=col_index, value=credit_value)
-                    print(f"填充学分 '{credit_value}' 到 {col_letter}{credit_row}")
-                except Exception as cell_error:
-                    print(f"写入学分单元格 {col_letter}{credit_row} 时出错: {cell_error}")
-                    # 尝试直接访问单元格
-                    ws[credit_cell_address].value = credit_value
-                    print(f"使用备用方法填充学分 '{credit_value}' 到 {col_letter}{credit_row}")
+                ws.cell(row=credit_row, column=col_index, value=credit_value)
+                print(f"填充学分 '{credit_value}' 到 {col_letter}{credit_row}")
+
+                # 设置课程名称和学分单元格格式
+                course_cell = ws.cell(row=header_row, column=col_index)
+                credit_cell = ws.cell(row=credit_row, column=col_index)
+
+                # 居中对齐
+                course_cell.alignment = Alignment(horizontal='center', vertical='center')
+                credit_cell.alignment = Alignment(horizontal='center', vertical='center')
+
+                # 添加边框
+                thin_border = Border(
+                    left=Side(style='thin'),
+                    right=Side(style='thin'),
+                    top=Side(style='thin'),
+                    bottom=Side(style='thin')
+                )
+                course_cell.border = thin_border
+                credit_cell.border = thin_border
             
-            # 新增：填充学生成绩数据
-            # 读取模板表中B列的学号（从B7开始）
+            # 更新理论平均分列的位置（因为插入了新列）
+            if theory_avg_col:
+                theory_avg_col = theory_avg_col + num_courses
+
+            # 填充学生成绩数据
             filled_scores_count = 0
             row_index = student_start_row
-            
+
             while row_index <= ws.max_row:
-                # 读取B列的学号
-                student_id_cell = ws.cell(row=row_index, column=2)  # B列
+                # 读取学号列
+                student_id_cell = ws.cell(row=row_index, column=student_col)
                 template_student_id_raw = student_id_cell.value
                 
                 if template_student_id_raw is None:
@@ -955,7 +971,7 @@ class ComparisonResultViewSet(viewsets.ModelViewSet):
                     
                     # 为每门选择的课程填充成绩
                     for course_index, course in enumerate(selected_courses):
-                        col_index = start_col + course_index
+                        col_index = insert_after_col + 1 + course_index
                         
                         if course in course_scores:
                             score_value = course_scores[course]
@@ -983,37 +999,18 @@ class ComparisonResultViewSet(viewsets.ModelViewSet):
             
             print(f"总共填充了 {filled_scores_count} 个成绩")
             
-            # 新增：添加专业理论平均分列和排名列
-            if selected_courses:
-                # 计算最后一门课程的列索引
-                last_course_col_index = start_col + len(selected_courses) - 1
-                avg_col_index = last_course_col_index + 1  # 平均分列
-                rank_col_index = avg_col_index + 1  # 排名列
-                sports_col_index = rank_col_index + 1  # 体育成绩列（在排名列右侧）
-                fitness_col_index = sports_col_index + 1  # 体测成绩列（在体育成绩右侧）
-                
-                # 将列索引转换为Excel列字母
-                def col_index_to_letter(col_idx):
-                    if col_idx <= 26:
-                        return chr(ord('A') + col_idx - 1)
-                    else:
-                        return f"{chr(ord('A') + (col_idx - 1) // 26 - 1)}{chr(ord('A') + (col_idx - 1) % 26)}"
-                
-                start_col_letter = col_index_to_letter(start_col)
-                last_course_col_letter = col_index_to_letter(last_course_col_index)
-                avg_col_letter = col_index_to_letter(avg_col_index)
-                rank_col_letter = col_index_to_letter(rank_col_index)
-                sports_col_letter = col_index_to_letter(sports_col_index)
-                fitness_col_letter = col_index_to_letter(fitness_col_index)
-                
-                print(f"列字母映射: 开始={start_col_letter}, 结束={last_course_col_letter}, 平均分={avg_col_letter}, 排名={rank_col_letter}, 体育={sports_col_letter}, 体测={fitness_col_letter}")
-                
-                # 填充专业理论平均分标题（第5行）
-                try:
-                    ws.cell(row=start_row, column=avg_col_index, value="专业理论平均分")
-                    print(f"填充专业理论平均分标题到 {avg_col_letter}{start_row}")
-                except Exception as e:
-                    print(f"填充平均分标题失败: {e}")
+            # 计算平均分和排名
+            if selected_courses and theory_avg_col:
+                # 获取课程范围
+                first_course_col = insert_after_col + 1
+                last_course_col = insert_after_col + num_courses
+
+                # 转换为列字母
+                first_course_letter = get_column_letter(first_course_col)
+                last_course_letter = get_column_letter(last_course_col)
+                theory_avg_letter = get_column_letter(theory_avg_col)
+
+                print(f"课程范围: {first_course_letter}-{last_course_letter}, 理论平均分列: {theory_avg_letter}")
                 
                 # 填充排名标题（第5行）
                 try:
@@ -1167,7 +1164,7 @@ class ComparisonResultViewSet(viewsets.ModelViewSet):
                 
                 # 检查所有选中课程的成绩
                 for course_index, course in enumerate(selected_courses):
-                    col_index = start_col + course_index
+                    col_index = insert_after_col + 1 + course_index
                     score_cell = ws.cell(row=row_index, column=col_index)
                     score_value = score_cell.value
                     
