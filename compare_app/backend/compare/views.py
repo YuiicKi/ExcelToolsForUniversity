@@ -16,6 +16,7 @@ import re
 import difflib
 import numpy as np
 import json
+import traceback
 
 # Create your views here.
 class ExcelFileViewSet(viewsets.ModelViewSet):
@@ -438,53 +439,73 @@ class ComparisonResultViewSet(viewsets.ModelViewSet):
         except Exception as e:
             print(f"预览课程出错：{str(e)}")
             return Response({'error': f'处理文件失败：{str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-
     @action(detail=False, methods=['post'], parser_classes=[MultiPartParser, FormParser])
     def fill_template_courses(self, request):
         """
-        将筛选的课程填充到模板表
+        使用xlwings将课程成绩填充到模板表，完整保留表头结构
+
+        步骤：
+        1. 读取成绩表，获取所有课程（排除公共选修和空值）
+        2. 使用xlwings在模版表的姓名列后插入n-1列（因为已有1列空列）
+        3. 按顺序填充课程名称到空列中
+        4. 填充对应学分
+        5. 根据课程名称创建查询映射，填充每个学生每门课的折算成绩
         """
+        import xlwings as xw
+        import shutil
+        import tempfile
+        import traceback
+        import os
+        import time
+
         try:
+            # 初始化xlwings引擎（跨平台兼容）
+            if xw.engines.active is None:
+                import platform
+                if platform.system() == 'Darwin':  # macOS
+                    import xlwings._xlmac as xlmac
+                    xw.engines.active = xlmac.Engine()
+                elif platform.system() == 'Windows':
+                    import xlwings._xlwindows as xlwindows
+                    xw.engines.active = xlwindows.Engine()
             template_file = request.FILES.get('template_file')
             score_file = request.FILES.get('score_file')
-            fitness_file = request.FILES.get('fitness_file')  # 新增：体测成绩表
+            fitness_file = request.FILES.get('fitness_file')  # 体测成绩表
+            custom_filename = request.data.get('custom_filename', '')
+            visible_mode = request.data.get('visible_mode', 'false').lower() == 'true'  # 可视化模式
+
+            # 获取用户选择的课程列表
             selected_courses_json = request.data.get('selected_courses', '[]')
-            custom_filename = request.data.get('custom_filename', '')  # 新增：自定义文件名
-            
-            if not template_file or not score_file:
-                return Response({'error': '缺少文件参数'}, status=status.HTTP_400_BAD_REQUEST)
-            
-            # 解析选择的课程
             try:
                 selected_courses = json.loads(selected_courses_json)
             except:
                 selected_courses = []
-            
+
+            if not template_file or not score_file:
+                return Response({'error': '缺少文件参数'}, status=status.HTTP_400_BAD_REQUEST)
+
             if not selected_courses:
-                return Response({'error': '请选择至少一门课程'}, status=status.HTTP_400_BAD_REQUEST)
-            
+                return Response({'error': '请至少选择一门课程'}, status=status.HTTP_400_BAD_REQUEST)
+
             # 保存上传的文件
             template_excel = ExcelFile.objects.create(file=template_file, name=template_file.name)
             score_excel = ExcelFile.objects.create(file=score_file, name=score_file.name)
-            
+
             template_path = template_excel.file.path
             score_path = score_excel.file.path
-            
+
             # 如果有体测成绩表，也保存
             fitness_path = None
             if fitness_file:
                 fitness_excel = ExcelFile.objects.create(file=fitness_file, name=fitness_file.name)
                 fitness_path = fitness_excel.file.path
-                print(f"体测成绩表文件路径: {fitness_path}")
-            
-            print(f"选择的课程：{selected_courses}")
-            
-            # 首先从成绩表中获取课程详细信息（包含学分和成绩）
-            course_details_map = {}
-            student_scores_map = {}  # 新增：存储学生成绩数据 {学号: {课程名: 成绩}}
-            fitness_scores_map = {}  # 新增：存储学生体测成绩数据 {学号: 体测总分}
-            
-            # 读取成绩表获取学分信息和成绩数据
+                print(f"体测成绩表路径: {fitness_path}")
+
+            print(f"\n{'='*80}")
+            print(f"步骤1：读取成绩表，获取所有课程（排除公共选修）")
+            print(f"{'='*80}")
+
+            # 读取成绩表，查找表头行
             df_header = pd.read_excel(score_path, nrows=5, header=None)
             header_row = 0
             for i in range(5):
@@ -493,816 +514,431 @@ class ComparisonResultViewSet(viewsets.ModelViewSet):
                     if '课程名称' in test_df.columns and '课程性质' in test_df.columns:
                         header_row = i
                         break
-                    elif '课程' in str(test_df.columns).lower() and '性质' in str(test_df.columns).lower():
-                        header_row = i
-                        break
                 except:
                     continue
-            
+
             df = pd.read_excel(score_path, header=header_row)
-            
-            print(f"成绩表基本信息:")
-            print(f"  数据形状: {df.shape}")
-            print(f"  列名: {list(df.columns)}")
-            print(f"  使用的header行: {header_row}")
-            
-            # 查找相关列
+            print(f"成绩表: {df.shape[0]}行, {df.shape[1]}列")
+
+            # 查找关键列
             course_name_col = None
             course_type_col = None
             credit_col = None
-            student_id_col = df.columns[0]  # 直接使用第一列作为学号列
-            score_col = None  # 新增：成绩列
-            sports_score_col = None  # 新增：体育成绩列
-            
-            print(f"第一列(学号列): {student_id_col}")
-            
+            student_id_col = df.columns[0]
+            score_col = None
+
             for col in df.columns:
                 col_str = str(col).strip()
-                if '课程名称' in col_str or col_str == '课程名称':
+                if '课程名称' in col_str:
                     course_name_col = col
-                elif '课程性质' in col_str or col_str == '课程性质':
+                elif '课程性质' in col_str:
                     course_type_col = col
-                elif '学分' in col_str or col_str == '学分':
+                elif '学分' in col_str:
                     credit_col = col
-                elif '折算成绩' in col_str or col_str == '折算成绩':
+                elif '折算成绩' in col_str:
                     score_col = col
-                elif '总评成绩' in col_str or col_str == '总评成绩' and score_col is None:
+                elif '总评成绩' in col_str and score_col is None:
                     score_col = col
-                elif '成绩' in col_str and '重修' not in col_str and '补考' not in col_str and score_col is None:
-                    score_col = col
-            
-            # 查找体育成绩列（检查课程名称包含"体育"的记录对应的成绩）
-            # 我们将通过筛选体育课程来获取体育成绩
-            sports_student_scores = {}  # 存储学生的体育成绩 {学号: 体育成绩}
-            
-            # 模糊匹配
-            if course_name_col is None:
-                print("开始模糊匹配课程名称列...")
-                for col in df.columns:
-                    col_str = str(col).strip().lower()
-                    print(f"  检查列: {col} -> {col_str}")
-                    if '课程' in col_str and '名' in col_str:
-                        course_name_col = col
-                        print(f"  匹配到课程名称列: {col}")
-                        break
-            
-            if course_type_col is None:
-                print("开始模糊匹配课程性质列...")
-                for col in df.columns:
-                    col_str = str(col).strip().lower()
-                    print(f"  检查列: {col} -> {col_str}")
-                    if '性质' in col_str or '类型' in col_str:
-                        course_type_col = col
-                        print(f"  匹配到课程性质列: {col}")
-                        break
-            
-            if credit_col is None:
-                print("开始模糊匹配学分列...")
-                for col in df.columns:
-                    col_str = str(col).strip().lower()
-                    if '学分' in col_str:
-                        credit_col = col
-                        print(f"  匹配到学分列: {col}")
-                        break
-            
-            if score_col is None:
-                print("开始模糊匹配成绩列...")
-                for col in df.columns:
-                    col_str = str(col).strip().lower()
-                    print(f"  检查列: {col} -> {col_str}")
-                    if '折算成绩' in col_str:
-                        score_col = col
-                        print(f"  匹配到成绩列: {col}")
-                        break
-                    elif '总评成绩' in col_str or '总成绩' in col_str:
-                        score_col = col
-                        print(f"  匹配到成绩列: {col}")
-                        break
-                    elif '成绩' in col_str and '重修' not in col_str and '补考' not in col_str:
-                        score_col = col
-                        print(f"  匹配到成绩列: {col}")
-                        break
-            
-            print(f"找到的列: 课程名称={course_name_col}, 学号={student_id_col}, 成绩={score_col}, 课程性质={course_type_col}")
-            print(f"选中的课程列表: {selected_courses}")
-            
-            # 验证关键列是否存在
-            missing_cols = []
-            if course_name_col is None:
-                missing_cols.append("课程名称")
-            if course_type_col is None:
-                missing_cols.append("课程性质")
-            if score_col is None:
-                missing_cols.append("成绩")
-            
-            if missing_cols:
-                print(f"错误：缺少关键列: {missing_cols}")
-                return Response({
-                    'error': f'成绩表缺少必要的列: {missing_cols}。可用列: {list(df.columns)}',
-                    'available_columns': list(df.columns)
-                }, status=status.HTTP_400_BAD_REQUEST)
-            
-            # 构建课程详细信息映射和学生成绩映射
-            if course_name_col and course_type_col:
-                # 筛选课程：仅排除公共选修（保持与绩点计算一致）
-                course_type_values = df[course_type_col].astype(str).str.strip()
-                filtered_df = df[
-                    (course_type_values != '公共选修') &
-                    (~course_type_values.isin(['', 'nan', 'None', 'NaN']))
-                ]
-                print(f"原始数据行数: {len(df)}")
-                print(f"筛选后的数据行数: {len(filtered_df)}")
-                
-                # 显示课程性质的所有值
-                unique_course_types = df[course_type_col].unique()
-                print(f"课程性质的所有值: {unique_course_types}")
-                
-                # 显示前几行数据样例
-                if len(filtered_df) > 0:
-                    print(f"筛选后的数据前3行:")
-                    for i, (_, row) in enumerate(filtered_df.head(3).iterrows()):
-                        student_id_raw = row[student_id_col]
-                        course_name_raw = row[course_name_col]
-                        course_type_raw = row[course_type_col]
-                        score_raw = row[score_col] if score_col else "无成绩列"
-                        print(f"  行{i+1}: 学号={student_id_raw}(类型:{type(student_id_raw)}), 课程={course_name_raw}, 性质={course_type_raw}, 成绩={score_raw}")
+
+            if not course_name_col or not course_type_col or not score_col:
+                return Response({'error': f'成绩表缺少必要列。可用列: {list(df.columns)}'}, status=status.HTTP_400_BAD_REQUEST)
+
+            print(f"关键列: 课程名称={course_name_col}, 课程性质={course_type_col}, 学分={credit_col}, 成绩={score_col}")
+
+            # 筛选课程：排除公共选修和空值
+            course_type_values = df[course_type_col].astype(str).str.strip()
+            filtered_df = df[
+                (course_type_values != '公共选修') &
+                (~course_type_values.isin(['', 'nan', 'None', 'NaN']))
+            ]
+            print(f"筛选后: {len(filtered_df)}行")
+
+            # 从所有课程中筛选出用户选择的课程及其学分
+            course_credit_map = {}  # {课程名: 学分}
+
+            for _, row in filtered_df.iterrows():
+                course_name = str(row[course_name_col]).strip() if pd.notna(row[course_name_col]) else None
+                if not course_name:
+                    continue
+
+                # 跳过体育课程
+                if course_name.startswith('体育'):
+                    continue
+
+                # 统一英语和日语为外语
+                original_name = course_name
+                if '英语' in course_name or course_name.startswith('日语'):
+                    course_name = '外语'
+
+                # 只处理用户选择的课程
+                if course_name not in selected_courses:
+                    continue
+
+                # 获取学分
+                credit = None
+                if credit_col and pd.notna(row[credit_col]):
+                    try:
+                        credit = float(row[credit_col])
+                    except:
+                        pass
+
+                # 记录课程和学分（第一次出现的课程）
+                if course_name not in course_credit_map:
+                    course_credit_map[course_name] = credit
+
+            # 按用户选择的顺序构建课程列表
+            course_list = [(course, course_credit_map.get(course, 0)) for course in selected_courses if course in course_credit_map]
+
+            print(f"用户选择了{len(selected_courses)}门课程")
+            print(f"成绩表中找到{len(course_list)}门课程")
+            for course, credit in course_list[:10]:
+                print(f"  - {course}: {credit}学分")
+            if len(course_list) > 10:
+                print(f"  ... 还有{len(course_list) - 10}门课程")
+
+            # 构建学生成绩映射: {学号: {课程名: 成绩}}
+            student_scores_map = {}
+
+            for _, row in filtered_df.iterrows():
+                student_id_raw = row[student_id_col]
+                if pd.isna(student_id_raw):
+                    continue
+
+                # 统一学号格式
+                if isinstance(student_id_raw, (int, float)):
+                    student_id = str(int(student_id_raw))
                 else:
-                    print("警告：筛选后没有数据！可能所有课程都是公共选修")
-                
-                # 统计每门课程的数量
-                if len(filtered_df) > 0:
-                    course_counts = filtered_df[course_name_col].value_counts()
-                    print(f"筛选后的课程统计(前10门):")
-                    for course, count in course_counts.head(10).items():
-                        print(f"  {course}: {count}条记录")
-                
-                # 构建学生成绩映射
-                records_processed = 0
-                records_matched = 0
-                
-                for _, row in filtered_df.iterrows():
-                    records_processed += 1
-                    
-                    course_name = str(row[course_name_col]).strip() if pd.notna(row[course_name_col]) else None
-                    if not course_name:
-                        continue
-                    
-                    # 处理体育成绩（独立于其他课程处理）
-                    is_sports_course = course_name.startswith('体育')
-                    
-                    # 如果是体育课程，提取体育成绩
-                    if is_sports_course and student_id_col is not None and score_col is not None:
-                        # 处理学号
-                        student_id_raw = row[student_id_col]
-                        if pd.isna(student_id_raw):
-                            continue
-                            
-                        # 统一学号格式处理
-                        try:
-                            if isinstance(student_id_raw, (int, float)):
-                                student_id = str(int(student_id_raw))  # 去除小数点
-                            else:
-                                student_id = str(student_id_raw).strip()
-                                if '.' in student_id and student_id.replace('.', '').isdigit():
-                                    student_id = str(int(float(student_id)))
-                        except:
-                            student_id = str(student_id_raw).strip()
-                        
-                        # 处理体育成绩
-                        sports_score = row[score_col] if pd.notna(row[score_col]) else None
-                        
-                        if student_id and sports_score is not None:
-                            # 如果同一学生有多个体育成绩，取最高分
-                            if student_id not in sports_student_scores or sports_score > sports_student_scores[student_id]:
-                                sports_student_scores[student_id] = sports_score
-                                print(f"记录体育成绩: 学号{student_id}, 课程{course_name}, 成绩{sports_score}")
-                        
-                        continue  # 体育课程不参与其他处理
-                    
-                    # 统一所有英语课程和日语为外语
-                    original_course_name = course_name
-                    if '英语' in course_name or course_name.startswith('日语'):
-                        course_name = '外语'
-                    
-                    # 检查课程是否在选中列表中
-                    course_in_selected = course_name in selected_courses
-                    if records_processed <= 5:  # 只显示前5条的详细信息
-                        print(f"处理记录{records_processed}: 课程'{original_course_name}' -> '{course_name}', 是否选中: {course_in_selected}")
-                    
-                    # 获取学分
-                    credit = None
-                    if credit_col is not None and pd.notna(row[credit_col]):
-                        try:
-                            credit = float(row[credit_col])
-                        except:
-                            credit = str(row[credit_col]).strip()
-                    
-                    # 构建课程详细信息映射
-                    if course_name in selected_courses and course_name not in course_details_map:
-                        course_details_map[course_name] = {
-                            'name': course_name,
-                            'credit': credit
-                        }
-                    
-                    # 构建学生成绩映射 - 只有选中的课程才记录成绩
-                    if student_id_col is not None and score_col is not None and course_name in selected_courses:
-                        records_matched += 1
-                        
-                        # 处理学号 - 统一转换为字符串格式
-                        student_id_raw = row[student_id_col]
-                        if pd.isna(student_id_raw):
-                            continue
-                            
-                        # 统一学号格式处理
-                        try:
-                            if isinstance(student_id_raw, (int, float)):
-                                student_id = str(int(student_id_raw))  # 去除小数点
-                            else:
-                                student_id = str(student_id_raw).strip()
-                                if '.' in student_id and student_id.replace('.', '').isdigit():
-                                    student_id = str(int(float(student_id)))
-                        except:
-                            student_id = str(student_id_raw).strip()
-                        
-                        # 处理成绩
-                        score = row[score_col] if pd.notna(row[score_col]) else None
-                        
-                        if student_id and score is not None:
-                            if student_id not in student_scores_map:
-                                student_scores_map[student_id] = {}
-                            student_scores_map[student_id][course_name] = score
-                            if records_matched <= 10:  # 只显示前10条成绩记录
-                                print(f"记录成绩{records_matched}: 学号{student_id}(原始:{student_id_raw}), 原课程{original_course_name}, 统一课程{course_name}, 成绩{score}")
-                    else:
-                        # 记录未匹配的原因
-                        if records_processed <= 5:
-                            reasons = []
-                            if score_col is None:
-                                reasons.append("无成绩列")
-                            if course_name not in selected_courses:
-                                reasons.append("课程未选中")
-                            print(f"  未记录原因: {', '.join(reasons)}")
-                
-                print(f"处理统计: 总记录{records_processed}条, 匹配记录{records_matched}条")
-                print(f"体育成绩统计: 共找到{len(sports_student_scores)}个学生的体育成绩")
-                
-                # 显示前几个学生的体育成绩示例
-                if sports_student_scores:
-                    sample_sports = list(sports_student_scores.items())[:3]
-                    for student_id, sports_score in sample_sports:
-                        print(f"学生{student_id}的体育成绩: {sports_score}")
-            
-            # 新增：处理体测成绩表
+                    student_id = str(student_id_raw).strip()
+                    if '.' in student_id and student_id.replace('.', '').isdigit():
+                        student_id = str(int(float(student_id)))
+
+                course_name = str(row[course_name_col]).strip() if pd.notna(row[course_name_col]) else None
+                if not course_name or course_name.startswith('体育'):
+                    continue
+
+                # 统一英语和日语为外语
+                if '英语' in course_name or course_name.startswith('日语'):
+                    course_name = '外语'
+
+                # 只记录用户选择的课程的成绩
+                if course_name not in selected_courses:
+                    continue
+
+                score = row[score_col] if pd.notna(row[score_col]) else None
+
+                if student_id and score is not None:
+                    if student_id not in student_scores_map:
+                        student_scores_map[student_id] = {}
+                    student_scores_map[student_id][course_name] = score
+
+            print(f"共{len(student_scores_map)}个学生有成绩数据")
+            sample_students = list(student_scores_map.items())[:3]
+            for sid, courses in sample_students:
+                print(f"  学生{sid}: {len(courses)}门课程")
+
+            print(f"\n{'='*80}")
+            print(f"步骤2：使用xlwings打开模版并插入列")
+            print(f"{'='*80}")
+
+            # 创建临时工作文件
+            temp_dir = tempfile.mkdtemp()
+            temp_template = os.path.join(temp_dir, 'template_work.xlsx')
+            shutil.copy(template_path, temp_template)
+
+            # 打开Excel并优化性能
+            app = xw.App(visible=visible_mode)  # 根据用户选择决定是否显示
+            if not visible_mode:
+                app.screen_updating = False  # 关闭屏幕更新
+                app.calculation = 'manual'  # 关闭自动计算
+            wb = app.books.open(temp_template)
+            ws = wb.sheets[0]
+
+            if visible_mode:
+                print("【可视化模式】Excel窗口已打开，可以实时查看填充过程")
+
+            # 姓名在C列，D列有1个空列，需要插入n-1列
+            # 从E列开始插入
+            cols_to_insert = len(course_list) - 1
+
+            if cols_to_insert > 0:
+                print(f"需要插入{cols_to_insert}列（从E列开始）")
+                # 计算结束列：E列索引5，插入cols_to_insert列，范围是E到E+cols_to_insert-1
+                start_col_idx = 5  # E列
+                end_col_idx = start_col_idx + cols_to_insert - 1
+
+                start_col = get_column_letter(start_col_idx)
+                end_col = get_column_letter(end_col_idx)
+
+                print(f"插入范围: {start_col}:{end_col}")
+                ws.range(f'{start_col}:{end_col}').insert(shift='right')
+                print("插入完成")
+
+            print(f"\n{'='*80}")
+            print(f"步骤3：批量填充课程名称和学分")
+            print(f"{'='*80}")
+
+            # 批量填充课程名称（第5行）
+            course_names = [course_name for course_name, _ in course_list]
+            ws.range((5, 4), (5, 4 + len(course_list) - 1)).value = course_names
+            print(f"已填充{len(course_names)}个课程名称")
+
+            # 批量填充学分（第6行）
+            credits = [credit if credit else 0 for _, credit in course_list]
+            ws.range((6, 4), (6, 4 + len(course_list) - 1)).value = credits
+            print(f"已填充{len(credits)}个学分")
+
+            print(f"\n{'='*80}")
+            print(f"步骤4：批量填充学生成绩")
+            print(f"{'='*80}")
+
+            # 先读取所有学号，准备批量数据
+            student_rows = []
+            row = 7
+            while row <= 200:
+                student_id_raw = ws.range((row, 2)).value
+                if not student_id_raw:
+                    row += 1
+                    if row > 50 and len(student_rows) == 0:
+                        break
+                    continue
+
+                # 统一学号格式
+                if isinstance(student_id_raw, (int, float)):
+                    student_id = str(int(student_id_raw))
+                else:
+                    student_id = str(student_id_raw).strip()
+                    if '.' in student_id and student_id.replace('.', '').isdigit():
+                        student_id = str(int(float(student_id)))
+
+                if student_id in student_scores_map:
+                    student_rows.append((row, student_id))
+
+                row += 1
+
+            print(f"找到{len(student_rows)}个学生需要填充成绩")
+
+            # 批量填充成绩数据
+            filled_count = 0
+            for row, student_id in student_rows:
+                student_courses = student_scores_map[student_id]
+                # 构建该学生这一行的成绩数据
+                scores = [student_courses.get(course_name, '') for course_name, _ in course_list]
+                # 批量写入这一行
+                ws.range((row, 4), (row, 4 + len(course_list) - 1)).value = scores
+                filled_count += len([s for s in scores if s != ''])
+
+            print(f"共填充{filled_count}个成绩数据")
+
+            print(f"\n{'='*80}")
+            print(f"步骤6：处理体育成绩、专业理论平均分、排名")
+            print(f"{'='*80}")
+
+            # 原本体育成绩在G列（第7列），插入n-1列后，位置是7+n-1
+            # 专业理论平均分在体育成绩左侧2列
+            # 课程范围：D列到D+n-1列（第4列到第4+n-1列）
+            num_courses = len(course_list)
+            first_course_col = 4  # D列
+            last_course_col = 4 + num_courses - 1  # 最后一门课程的列
+
+            # 专业理论平均分列 = 最后一门课程列 + 1
+            avg_col = last_course_col + 1
+            # 排名列 = 专业理论平均分列 + 1
+            rank_col = avg_col + 1
+            # 体育成绩列 = 排名列 + 1
+            sports_col = rank_col + 1
+            # 体测成绩列 = 体育成绩列 + 1
+            fitness_col = sports_col + 1
+
+            print(f"课程范围: 第{first_course_col}列到第{last_course_col}列")
+            print(f"专业理论平均分: 第{avg_col}列")
+            print(f"排名: 第{rank_col}列")
+            print(f"体育成绩: 第{sports_col}列")
+            print(f"体测成绩: 第{fitness_col}列")
+
+            # 提取体育成绩（从成绩表中）
+            sports_scores_map = {}  # {学号: 体育成绩}
+
+            for _, row in filtered_df.iterrows():
+                student_id_raw = row[student_id_col]
+                if pd.isna(student_id_raw):
+                    continue
+
+                # 统一学号格式
+                if isinstance(student_id_raw, (int, float)):
+                    student_id = str(int(student_id_raw))
+                else:
+                    student_id = str(student_id_raw).strip()
+                    if '.' in student_id and student_id.replace('.', '').isdigit():
+                        student_id = str(int(float(student_id)))
+
+                course_name = str(row[course_name_col]).strip() if pd.notna(row[course_name_col]) else None
+                if not course_name or not course_name.startswith('体育'):
+                    continue
+
+                score = row[score_col] if pd.notna(row[score_col]) else None
+                if student_id and score is not None:
+                    # 如果有多个体育成绩，取最高分
+                    if student_id not in sports_scores_map or score > sports_scores_map[student_id]:
+                        sports_scores_map[student_id] = score
+
+            print(f"找到{len(sports_scores_map)}个学生的体育成绩")
+
+            # 读取体测成绩表
+            fitness_scores_map = {}  # {学号: 体测总分}
             if fitness_path:
-                print(f"开始处理体测成绩表: {fitness_path}")
-                try:
-                    # 读取体测成绩表
-                    fitness_df = pd.read_excel(fitness_path)
-                    print(f"体测成绩表基本信息:")
-                    print(f"  数据形状: {fitness_df.shape}")
-                    print(f"  列名: {list(fitness_df.columns)}")
-                    
-                    # 第一列是学号，O列是总分
-                    student_id_col = fitness_df.columns[0]  # 第一列作为学号
-                    total_score_col = None
-                    
-                    # 查找O列（总分列）
-                    for col in fitness_df.columns:
-                        if col == 'O' or str(col).strip() == 'O':
-                            total_score_col = col
-                            break
-                        elif '总分' in str(col).strip():
-                            total_score_col = col
-                            break
-                    
-                    # 如果没找到O列，尝试按位置查找（第15列，索引14）
-                    if total_score_col is None and len(fitness_df.columns) >= 15:
-                        total_score_col = fitness_df.columns[14]  # O列是第15列
-                        print(f"按位置查找到O列: {total_score_col}")
-                    
-                    if total_score_col is None:
-                        print(f"警告：未找到O列（总分列），可用列: {list(fitness_df.columns)}")
-                    else:
-                        print(f"找到总分列: {total_score_col}")
-                        
-                        # 处理体测成绩数据
-                        fitness_records_processed = 0
-                        for _, row in fitness_df.iterrows():
-                            fitness_records_processed += 1
-                            
-                            # 处理学号
-                            student_id_raw = row[student_id_col]
-                            if pd.isna(student_id_raw):
-                                continue
-                            
-                            # 统一学号格式处理
-                            try:
-                                if isinstance(student_id_raw, (int, float)):
-                                    student_id = str(int(student_id_raw))  # 去除小数点
-                                else:
-                                    student_id = str(student_id_raw).strip()
-                                    if '.' in student_id and student_id.replace('.', '').isdigit():
-                                        student_id = str(int(float(student_id)))
-                            except:
-                                student_id = str(student_id_raw).strip()
-                            
-                            # 处理体测总分
-                            fitness_score = row[total_score_col] if pd.notna(row[total_score_col]) else None
-                            
-                            if student_id and fitness_score is not None:
-                                fitness_scores_map[student_id] = fitness_score
-                                if fitness_records_processed <= 10:  # 显示前10条记录
-                                    print(f"记录体测成绩{fitness_records_processed}: 学号{student_id}(原始:{student_id_raw}), 体测总分{fitness_score}")
-                        
-                        print(f"体测成绩处理统计: 总记录{fitness_records_processed}条, 有效记录{len(fitness_scores_map)}条")
-                        
-                        # 显示前几个学生的体测成绩示例
-                        if fitness_scores_map:
-                            sample_fitness = list(fitness_scores_map.items())[:3]
-                            for student_id, fitness_score in sample_fitness:
-                                print(f"学生{student_id}的体测成绩: {fitness_score}")
-                
-                except Exception as fitness_error:
-                    print(f"处理体测成绩表出错: {fitness_error}")
-                    # 不影响主流程，继续执行
-            
-            print(f"课程详细信息映射：{course_details_map}")
-            print(f"学生成绩映射总数：{len(student_scores_map)}")
-            print(f"学生体育成绩映射总数：{len(sports_student_scores)}")
-            print(f"学生体测成绩映射总数：{len(fitness_scores_map)}")
-            
-            # 显示前几个学生的成绩数据示例
-            if student_scores_map:
-                sample_students = list(student_scores_map.items())[:3]
-                for student_id, courses in sample_students:
-                    print(f"学生{student_id}的成绩: {courses}")
-            else:
-                print("警告：没有构建到任何学生成绩数据！")
-                print(f"可能的原因:")
-                print(f"1. 成绩列未找到: {score_col}")
-                print(f"2. 选中课程: {selected_courses}")
-                print(f"3. 数据是否正确筛选: 筛选后行数={len(filtered_df) if 'filtered_df' in locals() else 0}")
-            
-            # 加载模板文件
-            from openpyxl import load_workbook
-            wb = load_workbook(template_path)
-            ws = wb.active
+                print("\n读取体测成绩表...")
+                fitness_df = pd.read_excel(fitness_path)
+                print(f"体测表: {fitness_df.shape[0]}行")
 
-            # 首先处理所有合并单元格
-            print("处理合并单元格...")
-            merged_ranges = list(ws.merged_cells.ranges)
-            for merged_range in merged_ranges:
-                print(f"解除合并: {merged_range}")
-                ws.unmerge_cells(str(merged_range))
+                # 第1列是学号，第15列（索引14）是总分2
+                fitness_student_col = fitness_df.columns[0]
+                fitness_score_col = '总分2'
 
-            # 查找关键列位置
-            header_row = None
-            student_col = None
-            name_col = None
-            theory_avg_col = None
-
-            # 扫描前10行找到标题行
-            for row in range(1, 11):
-                for col in range(1, min(50, ws.max_column + 1)):
-                    cell_value = ws.cell(row=row, column=col).value
-                    if cell_value:
-                        cell_str = str(cell_value).strip()
-                        if '学号' in cell_str:
-                            header_row = row
-                            student_col = col
-                        elif '姓名' in cell_str:
-                            name_col = col
-                        elif '专业理论平均分' in cell_str:
-                            theory_avg_col = col
-                if header_row:
-                    break
-
-            print(f"找到标题行: {header_row}, 学号列: {student_col}, 姓名列: {name_col}, 专业理论平均分列: {theory_avg_col}")
-
-            if not header_row or not name_col:
-                raise ValueError("无法找到标题行或关键列")
-
-            # 确定插入位置和需要插入的列数
-            insert_after_col = name_col  # 在姓名后插入
-            num_courses = len(selected_courses)
-            credit_row = header_row + 1  # 学分行在标题行下一行
-            student_start_row = header_row + 2  # 学生数据从标题行后第二行开始
-            
-            # 插入课程列
-            print(f"在第{insert_after_col}列后插入{num_courses}列...")
-            ws.insert_cols(insert_after_col + 1, num_courses)
-
-            # 填充课程名称和学分
-            for i, course in enumerate(selected_courses):
-                col_index = insert_after_col + 1 + i
-                col_letter = get_column_letter(col_index)
-
-                # 填充课程名称
-                ws.cell(row=header_row, column=col_index, value=course)
-                print(f"填充课程 '{course}' 到 {col_letter}{header_row}")
-                
-                # 获取课程对应的学分
-                credit_value = 0  # 默认值
-                if course in course_details_map and course_details_map[course]['credit'] is not None:
-                    credit_value = course_details_map[course]['credit']
-
-                # 填充学分
-                ws.cell(row=credit_row, column=col_index, value=credit_value)
-                print(f"填充学分 '{credit_value}' 到 {col_letter}{credit_row}")
-
-                # 设置课程名称和学分单元格格式
-                course_cell = ws.cell(row=header_row, column=col_index)
-                credit_cell = ws.cell(row=credit_row, column=col_index)
-
-                # 居中对齐
-                course_cell.alignment = Alignment(horizontal='center', vertical='center')
-                credit_cell.alignment = Alignment(horizontal='center', vertical='center')
-
-                # 添加边框
-                thin_border = Border(
-                    left=Side(style='thin'),
-                    right=Side(style='thin'),
-                    top=Side(style='thin'),
-                    bottom=Side(style='thin')
-                )
-                course_cell.border = thin_border
-                credit_cell.border = thin_border
-            
-            # 更新理论平均分列的位置（因为插入了新列）
-            if theory_avg_col:
-                theory_avg_col = theory_avg_col + num_courses
-
-            # 填充学生成绩数据
-            filled_scores_count = 0
-            row_index = student_start_row
-
-            while row_index <= ws.max_row:
-                # 读取学号列
-                student_id_cell = ws.cell(row=row_index, column=student_col)
-                template_student_id_raw = student_id_cell.value
-                
-                if template_student_id_raw is None:
-                    row_index += 1
-                    continue
-                
-                # 统一学号格式处理（与成绩表处理逻辑完全相同）
-                try:
-                    if isinstance(template_student_id_raw, (int, float)):
-                        template_student_id = str(int(template_student_id_raw))  # 去除小数点
-                    else:
-                        template_student_id = str(template_student_id_raw).strip()
-                        if '.' in template_student_id and template_student_id.replace('.', '').isdigit():
-                            template_student_id = str(int(float(template_student_id)))
-                except:
-                    template_student_id = str(template_student_id_raw).strip()
-                
-                if not template_student_id or template_student_id == 'None':
-                    row_index += 1
-                    continue
-                
-                print(f"处理模板表学号: {template_student_id}(原始:{template_student_id_raw}, 类型:{type(template_student_id_raw)}) (第{row_index}行)")
-                
-                # 查找成绩表中对应的学号
-                found_student = False
-                if template_student_id in student_scores_map:
-                    found_student = True
-                    course_scores = student_scores_map[template_student_id]
-                    print(f"找到匹配学号: {template_student_id}, 课程成绩: {course_scores}")
-                    
-                    # 为每门选择的课程填充成绩
-                    for course_index, course in enumerate(selected_courses):
-                        col_index = insert_after_col + 1 + course_index
-                        
-                        if course in course_scores:
-                            score_value = course_scores[course]
-                            try:
-                                ws.cell(row=row_index, column=col_index, value=score_value)
-                                print(f"填充成绩: 学号{template_student_id}, 课程{course}, 成绩{score_value} -> 第{row_index}行第{col_index}列")
-                                filled_scores_count += 1
-                            except Exception as e:
-                                print(f"填充成绩失败: {e}")
-                        else:
-                            print(f"学号{template_student_id}没有{course}课程的成绩")
-                
-                if not found_student:
-                    print(f"未找到学号 {template_student_id} 的成绩数据")
-                    # 显示成绩表中存在的学号样例，帮助调试
-                    available_ids = list(student_scores_map.keys())[:5]
-                    print(f"成绩表中的学号示例: {available_ids}")
-                    
-                    # 尝试模糊匹配
-                    similar_ids = [sid for sid in student_scores_map.keys() if template_student_id in sid or sid in template_student_id]
-                    if similar_ids:
-                        print(f"可能相似的学号: {similar_ids}")
-                
-                row_index += 1
-            
-            print(f"总共填充了 {filled_scores_count} 个成绩")
-            
-            # 计算平均分和排名
-            if selected_courses and theory_avg_col:
-                # 获取课程范围
-                first_course_col = insert_after_col + 1
-                last_course_col = insert_after_col + num_courses
-
-                # 转换为列字母
-                first_course_letter = get_column_letter(first_course_col)
-                last_course_letter = get_column_letter(last_course_col)
-                theory_avg_letter = get_column_letter(theory_avg_col)
-
-                print(f"课程范围: {first_course_letter}-{last_course_letter}, 理论平均分列: {theory_avg_letter}")
-                
-                # 填充排名标题（第5行）
-                try:
-                    ws.cell(row=start_row, column=rank_col_index, value="排名")
-                    print(f"填充排名标题到 {rank_col_letter}{start_row}")
-                except Exception as e:
-                    print(f"填充排名标题失败: {e}")
-                
-                # 填充体育成绩标题（第5行）
-                try:
-                    ws.cell(row=start_row, column=sports_col_index, value="体育成绩")
-                    print(f"填充体育成绩标题到 {sports_col_letter}{start_row}")
-                except Exception as e:
-                    print(f"填充体育成绩标题失败: {e}")
-                
-                # 填充体测成绩标题（第5行）
-                try:
-                    ws.cell(row=start_row, column=fitness_col_index, value="体测成绩")
-                    print(f"填充体测成绩标题到 {fitness_col_letter}{start_row}")
-                except Exception as e:
-                    print(f"填充体测成绩标题失败: {e}")
-                
-                # 填充"分数"、"排名"、"成绩"和"总分"到第6行
-                try:
-                    ws.cell(row=credit_row, column=avg_col_index, value="分数")
-                    ws.cell(row=credit_row, column=rank_col_index, value="排名")
-                    ws.cell(row=credit_row, column=sports_col_index, value="成绩")
-                    ws.cell(row=credit_row, column=fitness_col_index, value="总分")
-                    print(f"填充分数/排名/成绩/总分标签到第{credit_row}行")
-                except Exception as e:
-                    print(f"填充分数/排名/成绩/总分标签失败: {e}")
-                
-                # 为每个学生行添加平均分公式、排名公式、体育成绩和体测成绩
-                row_index = student_start_row
-                student_rows = []  # 记录有学生数据的行
-                sports_filled_count = 0  # 体育成绩填充计数
-                fitness_filled_count = 0  # 体测成绩填充计数
-                
-                while row_index <= ws.max_row:
-                    student_id_cell = ws.cell(row=row_index, column=2)  # B列
-                    if student_id_cell.value is None:
-                        row_index += 1
+                for _, row_data in fitness_df.iterrows():
+                    student_id_raw = row_data[fitness_student_col]
+                    if pd.isna(student_id_raw):
                         continue
-                    
-                    student_rows.append(row_index)
-                    
-                    # 获取学号用于体育成绩和体测成绩查找
-                    template_student_id_raw = student_id_cell.value
-                    
-                    # 统一学号格式处理（与成绩表处理逻辑完全相同）
-                    try:
-                        if isinstance(template_student_id_raw, (int, float)):
-                            template_student_id = str(int(template_student_id_raw))  # 去除小数点
-                        else:
-                            template_student_id = str(template_student_id_raw).strip()
-                            if '.' in template_student_id and template_student_id.replace('.', '').isdigit():
-                                template_student_id = str(int(float(template_student_id)))
-                    except:
-                        template_student_id = str(template_student_id_raw).strip()
-                    
-                    # 构建动态的加权平均分公式
-                    # =SUMPRODUCT(D9:N9*$D$6:$N$6*(D9:N9<>""))/SUMPRODUCT($D$6:$N$6*(D9:N9<>""))
-                    score_range = f"{start_col_letter}{row_index}:{last_course_col_letter}{row_index}"
-                    credit_range = f"${start_col_letter}${credit_row}:${last_course_col_letter}${credit_row}"
-                    
-                    avg_formula = f'=SUMPRODUCT({score_range}*{credit_range}*({score_range}<>""))/SUMPRODUCT({credit_range}*({score_range}<>""))'
-                    
-                    try:
-                        ws.cell(row=row_index, column=avg_col_index, value=avg_formula)
-                        print(f"填充平均分公式到 {avg_col_letter}{row_index}: {avg_formula}")
-                    except Exception as e:
-                        print(f"填充平均分公式失败: {e}")
-                    
-                    # 填充体育成绩
-                    if template_student_id and template_student_id in sports_student_scores:
-                        sports_score = sports_student_scores[template_student_id]
-                        try:
-                            ws.cell(row=row_index, column=sports_col_index, value=sports_score)
-                            print(f"填充体育成绩: 学号{template_student_id}, 成绩{sports_score} -> {sports_col_letter}{row_index}")
-                            sports_filled_count += 1
-                        except Exception as e:
-                            print(f"填充体育成绩失败: {e}")
-                    else:
-                        print(f"未找到学号{template_student_id}的体育成绩")
-                    
-                    # 填充体测成绩
-                    if template_student_id and template_student_id in fitness_scores_map:
-                        fitness_score = fitness_scores_map[template_student_id]
-                        try:
-                            ws.cell(row=row_index, column=fitness_col_index, value=fitness_score)
-                            print(f"填充体测成绩: 学号{template_student_id}, 总分{fitness_score} -> {fitness_col_letter}{row_index}")
-                            fitness_filled_count += 1
-                        except Exception as e:
-                            print(f"填充体测成绩失败: {e}")
-                    else:
-                        print(f"未找到学号{template_student_id}的体测成绩")
-                    
-                    row_index += 1
-                
-                # 为每个学生行添加排名公式
-                for row_idx in student_rows:
-                    # 构建排名公式：=RANK(平均分, 所有平均分范围, 0)  0表示降序排列
-                    current_avg_cell = f"{avg_col_letter}{row_idx}"
-                    avg_range_start = f"{avg_col_letter}{student_start_row}"
-                    avg_range_end = f"{avg_col_letter}{student_rows[-1]}"  # 最后一个学生行
-                    avg_range = f"${avg_range_start}:${avg_range_end}"
-                    
-                    rank_formula = f'=RANK({current_avg_cell},{avg_range},0)'
-                    
-                    try:
-                        ws.cell(row=row_idx, column=rank_col_index, value=rank_formula)
-                        print(f"填充排名公式到 {rank_col_letter}{row_idx}: {rank_formula}")
-                    except Exception as e:
-                        print(f"填充排名公式失败: {e}")
-                
-                print(f"成功添加专业理论平均分、排名、体育成绩和体测成绩列，共处理{len(student_rows)}个学生")
-                print(f"体育成绩填充数量: {sports_filled_count}")
-                print(f"体测成绩填充数量: {fitness_filled_count}")
-            
-            # 新增：检测不及格成绩并标红学号和姓名
-            print("开始检测不及格成绩...")
-            failed_students = set()  # 存储不及格学生的学号
-            
-            # 检测专业课程成绩
-            row_index = student_start_row
-            while row_index <= ws.max_row:
-                student_id_cell = ws.cell(row=row_index, column=2)  # B列
-                template_student_id_raw = student_id_cell.value
-                
-                if template_student_id_raw is None:
-                    row_index += 1
-                    continue
-                
-                # 统一学号格式处理
-                try:
-                    if isinstance(template_student_id_raw, (int, float)):
-                        template_student_id = str(int(template_student_id_raw))
-                    else:
-                        template_student_id = str(template_student_id_raw).strip()
-                        if '.' in template_student_id and template_student_id.replace('.', '').isdigit():
-                            template_student_id = str(int(float(template_student_id)))
-                except:
-                    template_student_id = str(template_student_id_raw).strip()
-                
-                if not template_student_id or template_student_id == 'None':
-                    row_index += 1
-                    continue
-                
-                # 检查专业课程成绩是否有不及格
-                has_failed = False
-                
-                # 检查所有选中课程的成绩
-                for course_index, course in enumerate(selected_courses):
-                    col_index = insert_after_col + 1 + course_index
-                    score_cell = ws.cell(row=row_index, column=col_index)
-                    score_value = score_cell.value
-                    
-                    if score_value is not None:
-                        try:
-                            score_float = float(score_value)
-                            if score_float < 60:
-                                has_failed = True
-                                print(f"发现不及格: 学号{template_student_id}, 课程{course}, 成绩{score_float}")
-                                break
-                        except (ValueError, TypeError):
-                            # 如果成绩不是数字，跳过
-                            continue
-                
-                # 检查体育成绩（如果存在）
-                if not has_failed and 'sports_col_index' in locals():
-                    try:
-                        sports_cell = ws.cell(row=row_index, column=sports_col_index)
-                        sports_value = sports_cell.value
-                        if sports_value is not None:
-                            try:
-                                sports_float = float(sports_value)
-                                if sports_float < 60:
-                                    has_failed = True
-                                    print(f"发现体育不及格: 学号{template_student_id}, 体育成绩{sports_float}")
-                            except (ValueError, TypeError):
-                                pass
-                    except:
-                        pass
-                
-                # 检查体测成绩（如果存在）
-                if not has_failed and 'fitness_col_index' in locals():
-                    try:
-                        fitness_cell = ws.cell(row=row_index, column=fitness_col_index)
-                        fitness_value = fitness_cell.value
-                        if fitness_value is not None:
-                            try:
-                                fitness_float = float(fitness_value)
-                                if fitness_float < 60:
-                                    has_failed = True
-                                    print(f"发现体测不及格: 学号{template_student_id}, 体测成绩{fitness_float}")
-                            except (ValueError, TypeError):
-                                pass
-                    except:
-                        pass
-                
-                if has_failed:
-                    failed_students.add(template_student_id)
-                
-                row_index += 1
-            
-            # 对不及格学生的学号和姓名进行标红处理
-            if failed_students:
-                print(f"需要标红的学生数量: {len(failed_students)}")
-                
-                # 创建浅红色填充和深红色文本样式
-                light_red_fill = PatternFill(start_color="FFFFCCCC", end_color="FFFFCCCC", fill_type="solid")  # 浅红色背景
-                student_id_font = Font(name="宋体", color="00000000", size=10)  # 学号列：宋体黑色10号字体
-                name_font = Font(name="宋体", color="00000000", size=12)  # 姓名列：宋体黑色12号字体
-                
-                row_index = student_start_row
-                marked_count = 0
-                
-                while row_index <= ws.max_row:
-                    student_id_cell = ws.cell(row=row_index, column=2)  # B列
-                    template_student_id_raw = student_id_cell.value
-                    
-                    if template_student_id_raw is None:
-                        row_index += 1
-                        continue
-                    
-                    # 统一学号格式处理
-                    try:
-                        if isinstance(template_student_id_raw, (int, float)):
-                            template_student_id = str(int(template_student_id_raw))
-                        else:
-                            template_student_id = str(template_student_id_raw).strip()
-                            if '.' in template_student_id and template_student_id.replace('.', '').isdigit():
-                                template_student_id = str(int(float(template_student_id)))
-                    except:
-                        template_student_id = str(template_student_id_raw).strip()
-                    
-                    if template_student_id in failed_students:
-                        # 标红学号列（B列）- 10号字体
-                        student_id_cell.fill = light_red_fill
-                        student_id_cell.font = student_id_font
-                        
-                        # 标红姓名列（C列）- 12号字体
-                        name_cell = ws.cell(row=row_index, column=3)
-                        name_cell.fill = light_red_fill
-                        name_cell.font = name_font
-                        
-                        marked_count += 1
-                        print(f"标红学生: 学号{template_student_id}, 行{row_index}")
-                    
-                    row_index += 1
-                
-                print(f"完成标红处理，共标红{marked_count}个学生")
-            else:
-                print("没有发现不及格学生")
-            
-            # 强制Excel重新计算所有公式
-            wb.calculation.calcMode = 'automatic'
 
-            # 保存到内存中
-            output = io.BytesIO()
-            wb.save(output)
-            output.seek(0)
-            
-            # 将Excel文件转换为Base64编码的字符串
+                    # 统一学号格式
+                    if isinstance(student_id_raw, (int, float)):
+                        student_id = str(int(student_id_raw))
+                    else:
+                        student_id = str(student_id_raw).strip()
+                        if '.' in student_id and student_id.replace('.', '').isdigit():
+                            student_id = str(int(float(student_id)))
+
+                    fitness_score = row_data[fitness_score_col] if pd.notna(row_data[fitness_score_col]) else None
+                    if student_id and fitness_score is not None:
+                        fitness_scores_map[student_id] = fitness_score
+
+                print(f"找到{len(fitness_scores_map)}个学生的体测成绩")
+
+            # 填充专业理论平均分公式、排名公式、体育成绩、体测成绩
+            row = 7
+            sports_filled = 0
+            fitness_filled = 0
+            formula_filled = 0
+
+            while row <= 200:
+                student_id_raw = ws.range((row, 2)).value  # B列
+                if not student_id_raw:
+                    row += 1
+                    if row > 50 and formula_filled == 0:
+                        break
+                    continue
+
+                # 统一学号格式
+                if isinstance(student_id_raw, (int, float)):
+                    student_id = str(int(student_id_raw))
+                else:
+                    student_id = str(student_id_raw).strip()
+                    if '.' in student_id and student_id.replace('.', '').isdigit():
+                        student_id = str(int(float(student_id)))
+
+                # 填充专业理论平均分公式
+                # =SUMPRODUCT(D7:R7*$D$6:$R$6*(D7:R7<>""))/SUMPRODUCT($D$6:$R$6*(D7:R7<>""))
+                avg_formula = f'=SUMPRODUCT({ws.range((row, first_course_col)).get_address(False, False)}:{ws.range((row, last_course_col)).get_address(False, False)}*{ws.range((6, first_course_col)).get_address(True, True)}:{ws.range((6, last_course_col)).get_address(True, True)}*({ws.range((row, first_course_col)).get_address(False, False)}:{ws.range((row, last_course_col)).get_address(False, False)}<>""))/SUMPRODUCT({ws.range((6, first_course_col)).get_address(True, True)}:{ws.range((6, last_course_col)).get_address(True, True)}*({ws.range((row, first_course_col)).get_address(False, False)}:{ws.range((row, last_course_col)).get_address(False, False)}<>""))'
+                ws.range((row, avg_col)).value = avg_formula
+
+                formula_filled += 1
+                if formula_filled <= 3:
+                    print(f"第{row}行专业理论平均分公式: {avg_formula[:50]}...")
+
+                # 填充体育成绩
+                if student_id in sports_scores_map:
+                    ws.range((row, sports_col)).value = sports_scores_map[student_id]
+                    sports_filled += 1
+
+                # 填充体测成绩
+                if student_id in fitness_scores_map:
+                    ws.range((row, fitness_col)).value = fitness_scores_map[student_id]
+                    fitness_filled += 1
+
+                row += 1
+
+            print(f"填充了{formula_filled}个平均分公式")
+            print(f"填充了{sports_filled}个体育成绩")
+            print(f"填充了{fitness_filled}个体测成绩")
+
+            # 填充排名公式（需要等所有平均分计算完）
+            print("\n填充排名公式...")
+            row = 7
+            rank_filled = 0
+            first_student_row = 7
+            last_student_row = 6 + formula_filled  # 最后一个学生行
+
+            row = first_student_row
+            while row <= last_student_row:
+                # RANK公式: =RANK(当前行平均分, 所有平均分范围, 0)
+                rank_formula = f'=RANK({ws.range((row, avg_col)).get_address(False, False)},{ws.range((first_student_row, avg_col)).get_address(True, True)}:{ws.range((last_student_row, avg_col)).get_address(True, True)},0)'
+                ws.range((row, rank_col)).value = rank_formula
+                rank_filled += 1
+
+                if rank_filled <= 3:
+                    print(f"第{row}行排名公式: {rank_formula[:50]}...")
+
+                row += 1
+
+            print(f"填充了{rank_filled}个排名公式")
+
+            # 保存并关闭
+            print("\n保存文件...")
+            if not visible_mode:
+                app.calculation = 'automatic'  # 恢复自动计算，让公式生效
+            wb.save()
+
+            if visible_mode:
+                print("【可视化模式】文件已保存，请手动关闭Excel窗口")
+                # 可视化模式下不自动关闭，让用户查看
+                time.sleep(2)  # 等待2秒让用户看到
+
+            wb.close()
+            app.quit()
+
+            # 读取保存后的文件转换为base64
             import base64
-            excel_base64 = base64.b64encode(output.getvalue()).decode('utf-8')
-            
-            # 确定最终文件名
+            with open(temp_template, 'rb') as f:
+                excel_base64 = base64.b64encode(f.read()).decode('utf-8')
+
+            # 清理临时文件（Windows上可能需要重试）
+            max_retries = 3
+            for attempt in range(max_retries):
+                try:
+                    shutil.rmtree(temp_dir)
+                    break
+                except Exception as e:
+                    if attempt < max_retries - 1:
+                        print(f"清理临时文件失败（尝试 {attempt + 1}/{max_retries}），等待重试...")
+                        time.sleep(0.5)
+                    else:
+                        print(f"警告：无法清理临时文件 {temp_dir}: {str(e)}")
+
+            # 确定文件名
             if custom_filename and custom_filename.strip():
-                # 如果用户提供了自定义文件名，使用它
                 final_filename = custom_filename.strip()
                 if not final_filename.endswith('.xlsx'):
                     final_filename += '.xlsx'
             else:
-                # 使用默认文件名
                 final_filename = f'填充课程和成绩_{template_file.name}'
-            
+
+            print(f"\n{'='*80}")
+            print(f"完成！文件名: {final_filename}")
+            print(f"课程数: {len(course_list)}, 成绩数: {filled_count}")
+            print(f"{'='*80}\n")
+
             return Response({
                 'excel_file': excel_base64,
                 'filename': final_filename,
-                'course_count': len(selected_courses),
-                'courses': selected_courses,
-                'filled_scores_count': filled_scores_count,
-                'sports_filled_count': sports_filled_count if 'sports_filled_count' in locals() else 0,
-                'fitness_filled_count': fitness_filled_count if 'fitness_filled_count' in locals() else 0,
-                'failed_students_count': len(failed_students) if 'failed_students' in locals() else 0,
-                'message': f'成功填充了{len(selected_courses)}门课程到模板表，填充了{filled_scores_count}个成绩数据和{sports_filled_count if "sports_filled_count" in locals() else 0}个体育成绩和{fitness_filled_count if "fitness_filled_count" in locals() else 0}个体测成绩。{f"标红了{len(failed_students)}个不及格学生" if "failed_students" in locals() and failed_students else "未发现不及格学生"}'
+                'course_count': len(course_list),
+                'filled_scores_count': filled_count,
+                'message': f'成功填充了{len(course_list)}门课程和{filled_count}个成绩数据'
             })
-            
+
         except Exception as e:
             print(f"填充课程出错：{str(e)}")
+            traceback.print_exc()
             return Response({'error': f'处理文件失败：{str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
 
     @action(detail=False, methods=['post'], parser_classes=[MultiPartParser, FormParser])
     def analyze_excel_format(self, request):

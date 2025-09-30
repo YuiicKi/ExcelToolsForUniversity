@@ -10,6 +10,7 @@ const availableCourses = ref<string[]>([])
 const courseDetails = ref<any[]>([])  // 存储课程详细信息（包含学分）
 const selectedCourses = ref<string[]>([])
 const customFilename = ref<string>('')  // 新增：自定义文件名
+const visibleMode = ref<boolean>(false)  // 新增：可视化模式开关
 
 const handleTemplateChange = (file: any, fileListArg: any[]) => {
   templateFile.value = fileListArg
@@ -101,16 +102,19 @@ const fillCourses = async () => {
   formData.append('template_file', templateFile.value[0].raw)
   formData.append('score_file', scoreFile.value[0].raw)
   formData.append('selected_courses', JSON.stringify(selectedCourses.value))
-  
+
   // 如果有自定义文件名，也一起发送
   if (customFilename.value.trim()) {
     formData.append('custom_filename', customFilename.value.trim())
   }
-  
+
   // 如果有体测成绩表，也一起上传
   if (fitnessFile.value.length > 0) {
     formData.append('fitness_file', fitnessFile.value[0].raw)
   }
+
+  // 发送可视化模式参数
+  formData.append('visible_mode', visibleMode.value ? 'true' : 'false')
   
   try {
     const response = await axios.post('http://127.0.0.1:8000/api/comparison-results/fill_template_courses/', formData, {
@@ -318,14 +322,21 @@ const getCourseCredit = (courseName: string) => {
         <div class="filename-input">
           <label for="custom-filename">自定义文件名：</label>
           <div class="filename-wrapper">
-            <el-input 
-              v-model="customFilename" 
+            <el-input
+              v-model="customFilename"
               placeholder="请输入文件名（可选，不含扩展名）"
               class="filename-field"
               clearable
             />
             <span class="filename-hint">.xlsx</span>
           </div>
+        </div>
+
+        <div class="visible-mode-switch">
+          <el-checkbox v-model="visibleMode">
+            可视化填写（打开Excel窗口实时查看）
+          </el-checkbox>
+          <span class="visible-hint">⚠️ 开启后速度较慢，但可以实时看到填充过程</span>
         </div>
         
         <el-button type="primary" @click="fillCourses" class="fill-button" :disabled="selectedCourses.length === 0">
@@ -591,6 +602,24 @@ const getCourseCredit = (courseName: string) => {
   padding: 8px 12px;
   border-radius: 4px;
   border: 1px solid #ced4da;
+}
+
+/* 可视化模式开关 */
+.visible-mode-switch {
+  margin-bottom: 1.5rem;
+  padding: 15px;
+  background: #fff8e1;
+  border-radius: 8px;
+  border: 1px solid #ffe082;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.visible-hint {
+  font-size: 12px;
+  color: #f57c00;
+  font-style: italic;
 }
 
 /* 课程选择区域 */

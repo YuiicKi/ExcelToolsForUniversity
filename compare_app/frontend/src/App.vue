@@ -19,8 +19,7 @@ const handleSelect = (key: string) => {
       <!-- 固定标题栏 -->
       <header class="app-header">
         <div class="header-left">
-          <div class="logo">📊</div>
-          <h1>Excel文件比较工具</h1>
+          <h1>Excel相关工具</h1>
         </div>
       </header>
       

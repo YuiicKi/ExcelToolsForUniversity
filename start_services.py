@@ -20,6 +20,7 @@ import threading
 import socket
 import select
 from pathlib import Path
+from datetime import datetime
 
 class ServiceManager:
     def __init__(self):
@@ -93,10 +94,12 @@ class ServiceManager:
                         break
                     line = line.decode('utf-8', errors='ignore').rstrip()
                     if line:
-                        print(f"\033[{color_code}m[{service_name}-{prefix}]\033[0m {line}")
+                        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        print(f"\033[90m[{timestamp}]\033[0m \033[{color_code}m[{service_name}-{prefix}]\033[0m {line}")
                         sys.stdout.flush()
             except Exception as e:
-                print(f"⚠️  读取{service_name}输出时出错: {e}")
+                timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                print(f"\033[90m[{timestamp}]\033[0m ⚠️  读取{service_name}输出时出错: {e}")
 
         # 为stdout和stderr创建单独的线程
         stdout_thread = threading.Thread(target=read_stream, args=(process.stdout, "OUT"), daemon=True)
@@ -166,18 +169,12 @@ class ServiceManager:
                     return False
         
         try:
-            # 构建激活虚拟环境的命令
+            # 构建命令
             if sys.platform == "win32":
-                activate_cmd = str(self.venv_path / "Scripts" / "activate.bat")
                 python_cmd = str(self.venv_path / "Scripts" / "python.exe")
-            else:
-                activate_cmd = f"source {self.venv_path}/bin/activate"
-                python_cmd = str(self.venv_path / "bin" / "python")
-            
-            # 切换到后端目录并启动Django，使用指定端口
-            cmd = f"cd {self.backend_dir} && {activate_cmd} && {python_cmd} manage.py runserver {self.backend_port}"
-            
-            if sys.platform == "win32":
+                # Windows: 使用 cd /d 支持跨盘符切换
+                cmd = f'cd /d "{self.backend_dir}" && "{python_cmd}" manage.py runserver {self.backend_port}'
+
                 self.backend_process = subprocess.Popen(
                     cmd,
                     shell=True,
@@ -188,6 +185,10 @@ class ServiceManager:
                     bufsize=0
                 )
             else:
+                python_cmd = str(self.venv_path / "bin" / "python")
+                # macOS/Linux: 使用 cd 和 source
+                cmd = f'cd "{self.backend_dir}" && "{python_cmd}" manage.py runserver {self.backend_port}'
+
                 self.backend_process = subprocess.Popen(
                     cmd,
                     shell=True,
@@ -232,9 +233,10 @@ class ServiceManager:
         
         try:
             # 切换到前端目录并启动Vue开发服务器
-            cmd = f"cd {self.frontend_dir} && npm run dev -- --port {self.frontend_port}"
-            
             if sys.platform == "win32":
+                # Windows: 使用 cd /d 支持跨盘符切换
+                cmd = f'cd /d "{self.frontend_dir}" && npm run dev -- --port {self.frontend_port}'
+
                 self.frontend_process = subprocess.Popen(
                     cmd,
                     shell=True,
@@ -245,6 +247,9 @@ class ServiceManager:
                     bufsize=0
                 )
             else:
+                # macOS/Linux
+                cmd = f'cd "{self.frontend_dir}" && npm run dev -- --port {self.frontend_port}'
+
                 self.frontend_process = subprocess.Popen(
                     cmd,
                     shell=True,
@@ -290,26 +295,38 @@ class ServiceManager:
     def stop_services(self):
         """停止所有服务"""
         print("\n🛑 正在停止服务...")
-        
+
         if self.backend_process:
             try:
                 if sys.platform == "win32":
-                    self.backend_process.terminate()
+                    # Windows: 发送 Ctrl+Break 信号到进程组
+                    self.backend_process.send_signal(signal.CTRL_BREAK_EVENT)
+                    time.sleep(1)
+                    if self.backend_process.poll() is None:
+                        # 如果进程仍在运行，强制终止
+                        self.backend_process.kill()
                 else:
+                    # macOS/Linux: 杀死整个进程组
                     os.killpg(os.getpgid(self.backend_process.pid), signal.SIGTERM)
                 print("✅ Django后端服务已停止")
-            except:
-                print("⚠️  停止Django后端服务时出现问题")
-        
+            except Exception as e:
+                print(f"⚠️  停止Django后端服务时出现问题: {e}")
+
         if self.frontend_process:
             try:
                 if sys.platform == "win32":
-                    self.frontend_process.terminate()
+                    # Windows: 发送 Ctrl+Break 信号到进程组
+                    self.frontend_process.send_signal(signal.CTRL_BREAK_EVENT)
+                    time.sleep(1)
+                    if self.frontend_process.poll() is None:
+                        # 如果进程仍在运行，强制终止
+                        self.frontend_process.kill()
                 else:
+                    # macOS/Linux: 杀死整个进程组
                     os.killpg(os.getpgid(self.frontend_process.pid), signal.SIGTERM)
                 print("✅ Vue前端服务已停止")
-            except:
-                print("⚠️  停止Vue前端服务时出现问题")
+            except Exception as e:
+                print(f"⚠️  停止Vue前端服务时出现问题: {e}")
     
     def run(self):
         """主运行方法"""
