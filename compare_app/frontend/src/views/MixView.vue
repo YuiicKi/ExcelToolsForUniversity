@@ -10,7 +10,7 @@ const availableCourses = ref<string[]>([])
 const courseDetails = ref<any[]>([])  // 存储课程详细信息（包含学分）
 const selectedCourses = ref<string[]>([])
 const customFilename = ref<string>('')  // 新增：自定义文件名
-const visibleMode = ref<boolean>(false)  // 新增：可视化模式开关
+const visibleMode = ref<boolean>(true)  // 新增：可视化模式开关，默认勾选
 
 const handleTemplateChange = (file: any, fileListArg: any[]) => {
   templateFile.value = fileListArg

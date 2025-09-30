@@ -120,4 +120,47 @@ celerybeat.pid
 *.tmp
 *.temp
 temp/
-tmp/ 
+tmp/
+
+# Django Secret Key (should use environment variable in production)
+# Note: For development, SECRET_KEY is in settings.py
+# For production, move SECRET_KEY to .env file
+
+# macOS specific
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Windows specific
+desktop.ini
+$RECYCLE.BIN/
+
+# Uploaded Excel files (contains sensitive user data)
+compare_app/backend/media/excel_files/
+*.xlsx
+*.xls
+!compare_app/backend/media/.gitkeep
+
+# Python bytecode
+*.pyc
+__pycache__/
+
+# Package lock files (can be regenerated)
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+
+# Test files
+*.test.js
+*.spec.js
+*.test.ts
+*.spec.ts
+
+# Editor config
+.editorconfig
+.prettierrc
+.eslintcache
+
+# Temporary Python files
+*.py~
+.*.swp 
